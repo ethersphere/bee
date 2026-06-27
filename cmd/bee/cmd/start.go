@@ -101,6 +101,14 @@ func (c *command) initStartCmd() (err error) {
 							return
 						}
 						beeNode.Store(resp.bee)
+
+						if c.postNodeStart != nil {
+							if err := c.postNodeStart(ctx, resp.bee, c.config); err != nil {
+								logger.Error(err, "post node start hook failed")
+								cancel()
+								return
+							}
+						}
 					case <-ctx.Done():
 						return
 					}
