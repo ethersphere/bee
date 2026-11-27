@@ -56,14 +56,17 @@ type ChainConfig struct {
 	SwarmTokenSymbol       string
 
 	// Addresses.
+	PostageStampAddress    common.Address
 	SwapPriceOracleAddress common.Address // Swap swear and swindle (S3) Contracts
 	CurrentFactoryAddress  common.Address
 	TokenContractAddress   common.Address
 
+	// ABIs.
+	PostageStampABI string
+
 	// Versioned contracts. Each list is ordered by FromRound, starts at
 	// round 0 and holds at least one entry.
 	StakingVersions        []ContractVersion
-	PostageStampVersions   []ContractVersion
 	RedistributionVersions []ContractVersion
 
 	// AcceptedChequebookBytecodeHashes is the set of Keccak256(eth_getCode)
@@ -92,12 +95,14 @@ var (
 		NativeTokenSymbol:      "ETH",
 		SwarmTokenSymbol:       "sBZZ",
 
+		PostageStampAddress:    common.HexToAddress(abi.TestnetPostageStampAddress),
 		SwapPriceOracleAddress: common.HexToAddress("0x1814e9b3951Df0CB8e12b2bB99c5594514588936"),
 		CurrentFactoryAddress:  common.HexToAddress("0x0fF044F6bB4F684a5A149B46D7eC03ea659F98A1"),
 		TokenContractAddress:   common.HexToAddress(abi.TestnetBzzTokenAddress),
 
+		PostageStampABI: abi.TestnetPostageStampABI,
+
 		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.TestnetStakingAddress), ABI: abi.TestnetStakingABI}},
-		PostageStampVersions:   []ContractVersion{{Address: common.HexToAddress(abi.TestnetPostageStampAddress), ABI: abi.TestnetPostageStampABI}},
 		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abi.TestnetRedistributionAddress), ABI: abi.TestnetRedistributionABI}},
 
 		AcceptedChequebookBytecodeHashes: [][32]byte{
@@ -112,12 +117,14 @@ var (
 		NativeTokenSymbol:      "xDAI",
 		SwarmTokenSymbol:       "xBZZ",
 
+		PostageStampAddress:    common.HexToAddress(abi.MainnetPostageStampAddress),
 		SwapPriceOracleAddress: common.HexToAddress("0xA57A50a831B31c904A770edBCb706E03afCdbd94"),
 		CurrentFactoryAddress:  common.HexToAddress("0xc2d5a532cf69aa9a1378737d8ccdef884b6e7420"),
 		TokenContractAddress:   common.HexToAddress(abi.MainnetBzzTokenAddress),
 
+		PostageStampABI: abi.MainnetPostageStampABI,
+
 		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.MainnetStakingAddress), ABI: abi.MainnetStakingABI}},
-		PostageStampVersions:   []ContractVersion{{Address: common.HexToAddress(abi.MainnetPostageStampAddress), ABI: abi.MainnetPostageStampABI}},
 		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abi.MainnetRedistributionAddress), ABI: abi.MainnetRedistributionABI}},
 
 		AcceptedChequebookBytecodeHashes: [][32]byte{
@@ -137,7 +144,7 @@ func GetByChainID(chainID int64) (ChainConfig, bool) {
 			NativeTokenSymbol:      Testnet.NativeTokenSymbol,
 			SwarmTokenSymbol:       Testnet.SwarmTokenSymbol,
 			StakingVersions:        []ContractVersion{{ABI: abi.TestnetStakingABI}},
-			PostageStampVersions:   []ContractVersion{{ABI: abi.TestnetPostageStampABI}},
+			PostageStampABI:        abi.TestnetPostageStampABI,
 			RedistributionVersions: []ContractVersion{{ABI: abi.TestnetRedistributionABI}},
 		}, false
 	}

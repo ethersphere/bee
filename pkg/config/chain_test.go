@@ -158,7 +158,6 @@ func TestKnownChainContractVersionsValid(t *testing.T) {
 	for name, cfg := range map[string]config.ChainConfig{"mainnet": config.Mainnet, "testnet": config.Testnet} {
 		for list, vs := range map[string][]config.ContractVersion{
 			"staking":        cfg.StakingVersions,
-			"postage":        cfg.PostageStampVersions,
 			"redistribution": cfg.RedistributionVersions,
 		} {
 			if err := config.ValidateContractVersions(vs); err != nil {
