@@ -609,6 +609,7 @@ func TestBPSCloseCode(t *testing.T) {
 		code int
 	}{
 		{bps.ErrInvalidSOC, api.BPSCloseInvalidSOC},
+		{fmt.Errorf("%w: %w", bps.ErrInvalidDelivery, bps.ErrInvalidSOC), api.BPSCloseBrokerGone},
 		{api.ErrBPSInvalidMessage, api.BPSCloseInvalidMessage},
 		{bps.ErrInvalidMessage, api.BPSCloseInvalidMessage},
 		{bps.ErrInvalidRoster, api.BPSCloseInvalidMessage},

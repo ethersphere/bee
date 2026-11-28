@@ -53,7 +53,6 @@ var (
 	errWrongStream     = errors.New("bps: frame not what the stream may send")
 	errCohortForgotten = errors.New("bps: cohort forgotten")
 	errFull            = errors.New("bps: capacity bound")
-	errInvalidDelivery = errors.New("bps: invalid delivery")
 	errChannelEnded    = errors.New("bps: channel ended")
 	errResetRequested  = errors.New("bps: stream reset")
 	errFlushTimeout    = errors.New("bps: queue not written out in time")
@@ -65,6 +64,9 @@ var (
 	// the chunk. Either it was not granted, it was revoked, or it is not the
 	// admin and the chunk is a ROSTER or EOS.
 	ErrNotPublisher = errors.New("bps: session is not a publisher")
+	// ErrInvalidDelivery is returned by Session.Err after the broker forwarded
+	// a chunk that does not verify. The broker is at fault, not the client.
+	ErrInvalidDelivery = errors.New("bps: invalid delivery")
 )
 
 // ForgingBrokerBlocklistDuration is how long a subscriber blocklists a broker
@@ -380,7 +382,7 @@ func (s *session) readLoop(stream p2p.Stream, r protobuf.Reader) {
 		msg, err := s.decode(&f)
 		if err != nil {
 			// invalid chunk: end the stream and blocklist the broker
-			s.err = fmt.Errorf("%w: %w", errInvalidDelivery, err)
+			s.err = fmt.Errorf("%w: %w", ErrInvalidDelivery, err)
 			s.forged(s.err)
 			return
 		}

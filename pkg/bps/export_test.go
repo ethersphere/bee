@@ -13,13 +13,12 @@ const (
 )
 
 var (
-	ErrNotBroker       = errNotBroker
-	ErrJoinRefused     = errJoinRefused
-	ErrInvalidJoin     = errInvalidJoin
-	ErrSessionClosed   = errSessionClosed
-	ErrProtocolError   = errProtocolError
-	ErrInvalidDelivery = errInvalidDelivery
-	ErrChannelEnded    = errChannelEnded
+	ErrNotBroker     = errNotBroker
+	ErrJoinRefused   = errJoinRefused
+	ErrInvalidJoin   = errInvalidJoin
+	ErrSessionClosed = errSessionClosed
+	ErrProtocolError = errProtocolError
+	ErrChannelEnded  = errChannelEnded
 )
 
 // Verify checks a chunk against the frame fields it was derived from and its owner.

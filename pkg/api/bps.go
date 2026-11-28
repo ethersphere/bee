@@ -264,6 +264,9 @@ func bpsCloseCode(err error) int {
 	switch {
 	case errors.Is(err, bps.ErrEndOfStream):
 		return bpsCloseEndOfStream
+	case errors.Is(err, bps.ErrInvalidDelivery):
+		// it wraps ErrInvalidSOC, but the broker sent it, not the client
+		return bpsCloseBrokerGone
 	case errors.Is(err, bps.ErrInvalidSOC):
 		return bpsCloseInvalidSOC
 	case errors.Is(err, errBPSInvalidMessage),
