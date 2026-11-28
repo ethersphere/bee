@@ -337,11 +337,21 @@ func (s *Service) Join(ctx context.Context, req JoinRequest) (Session, error) {
 }
 
 // readLoop reads the broker's frames until the stream ends. It is the only
-// place that ends the stream and closes done. Close only cancels the context.
+// place that ends the stream and closes done. Close and a failed write only
+// cancel the context.
 func (s *session) readLoop(stream p2p.Stream, r protobuf.Reader) {
 	defer close(s.done)
 	defer func() {
+		s.mtx.Lock()
+		writeErr := s.writeErr
+		s.mtx.Unlock()
 		switch {
+		case writeErr != nil:
+			// a write failed and may still be running
+			if !errors.Is(s.err, ErrEndOfStream) {
+				s.err = writeErr
+			}
+			_ = stream.Reset()
 		case s.ctx.Err() != nil:
 			// closed by Close. The cancelled read may still be running, and a
 			// stream wakes only one reader, so FullClose would start a second
@@ -473,7 +483,7 @@ type session struct {
 	broker    swarm.Address
 	ctx       context.Context
 	cancel    context.CancelFunc // stops the read loop
-	wmtx      sync.Mutex
+	wsem      chan struct{}      // one slot, held while a frame is written
 	w         protobuf.Writer
 	challenge []byte
 	spec      CohortSpec
@@ -481,6 +491,7 @@ type session struct {
 	mtx       sync.Mutex
 	pos       Position
 	authed    bool          // AUTH was sent
+	writeErr  error         // a failed write, which ends the session
 	granted   chan struct{} // closed when AUTH may be sent
 	isGranted bool          // granted is closed, used by newSession and the read loop only
 	rx        chan Message  // unbuffered, so every delivery is handed over before done closes
@@ -501,6 +512,7 @@ func newSession(svc *Service, req JoinRequest, w protobuf.Writer, challenge []by
 		spec:      req.Spec,
 		owner:     req.Owner,
 		pos:       req.Position.clone(),
+		wsem:      make(chan struct{}, 1),
 		granted:   make(chan struct{}),
 		rx:        make(chan Message),
 		done:      make(chan struct{}),
@@ -563,10 +575,24 @@ func (s *session) Publish(ctx context.Context, kind Kind, index uint64, chunk []
 		return errSessionClosed
 	default:
 	}
-	s.wmtx.Lock()
-	defer s.wmtx.Unlock()
+	select {
+	case s.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return errSessionClosed
+	}
+	defer func() { <-s.wsem }()
+	// a failed write or a Close may have ended the session while we waited
+	if s.ctx.Err() != nil {
+		return errSessionClosed
+	}
 	if err := s.w.WriteMsgWithContext(ctx, f); err != nil {
-		return fmt.Errorf("write broadcast: %w", err)
+		// the write may still be running, so nothing else may be written on
+		// the stream: end the session
+		err = fmt.Errorf("write broadcast: %w", err)
+		s.failWrite(err)
+		return err
 	}
 	if f.Kind == pb.Kind_AUTH {
 		s.mtx.Lock()
@@ -576,6 +602,17 @@ func (s *session) Publish(ctx context.Context, kind Kind, index uint64, chunk []
 	// a ROSTER or EOS is not applied here. The broker sends it back, and
 	// accept applies it then.
 	return nil
+}
+
+// failWrite ends the session after a failed write. The read loop resets the
+// stream and reports err.
+func (s *session) failWrite(err error) {
+	s.mtx.Lock()
+	if s.writeErr == nil {
+		s.writeErr = err
+	}
+	s.mtx.Unlock()
+	s.cancel()
 }
 
 // check runs the broker's checks on a frame, in the broker's order. First
