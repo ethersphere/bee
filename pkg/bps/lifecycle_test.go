@@ -297,3 +297,29 @@ func TestFailedWriteEndsSession(t *testing.T) {
 		})
 	}
 }
+
+// TestEndedCohortNotForgotten: an ended cohort whose last stream is still
+// being flushed is not forgotten when it falls idle; the stream keeps its flush
+// deadline, so a subscriber that reads gets its EOS, not a reset.
+func TestEndedCohortNotForgotten(t *testing.T) {
+	t.Parallel()
+	const (
+		idle  = 50 * time.Millisecond
+		flush = 600 * time.Millisecond
+	)
+	e := newFlushEnv(t, Options{InactiveTimeout: idle, FlushTimeout: flush})
+	admin := e.join(e.admin, e.spec.Principal)
+	admin.mustSend(pb.Kind_AUTH, 0, nil)
+	_, other := newSigner(t)
+	sub := e.join(nil, other)
+	sub.st.stallWrites()
+	admin.mustSend(pb.Kind_DATA, 0, []byte("stuck"))
+	waitClosed(t, sub.st.stalled, "the write did not block")
+
+	start := time.Now()
+	admin.mustSend(pb.Kind_EOS, 0, nil)
+	waitClosed(t, sub.st.reset, "the stalled stream was not reset")
+	if elapsed := time.Since(start); elapsed < flush*3/4 {
+		t.Fatalf("reset after %v: the cohort was forgotten before the flush deadline %v", elapsed, flush)
+	}
+}

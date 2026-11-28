@@ -975,6 +975,7 @@ func (s *Service) apply(co *cohort, m *member, f *pb.Broadcast, roster [][]byte)
 		// The cohort is removed when the last stream leaves. A Join before
 		// that creates a new cohort.
 		co.ended = true
+		co.inactiveSince = time.Now()
 		fullQueues := co.deliver(f, m)
 		for _, o := range co.members() {
 			if o.role == rolePending && !o.enqueue(f) && o.requestReset() {
@@ -1179,6 +1180,11 @@ func (s *Service) forget(co *cohort) {
 
 	co.mtx.Lock()
 	defer co.mtx.Unlock()
+	// an ended cohort is removed when its last stream leaves, after the flush.
+	// Forgetting it would reset the streams before they have their EOS.
+	if co.ended {
+		return
+	}
 	if idle := time.Since(co.inactiveSince); idle < s.opts.InactiveTimeout {
 		co.inactivity.Reset(s.opts.InactiveTimeout - idle)
 		return
