@@ -63,7 +63,7 @@ var (
 )
 
 type bpsRequest struct {
-	principal common.Address
+	principal []byte
 	topic     []byte
 	broker    swarm.Address
 	owner     []byte       // signer address, empty to only listen
@@ -138,8 +138,8 @@ func (s *Service) bpsParseRequest(w http.ResponseWriter, r *http.Request, logger
 	}
 
 	paths := struct {
-		Principal common.Address `map:"principal" validate:"required"`
-		Topic     []byte         `map:"topic" validate:"required,len=32"`
+		Principal string `map:"principal" validate:"required"`
+		Topic     []byte `map:"topic" validate:"required,len=32"`
 	}{}
 	if response := s.mapStructure(mux.Vars(r), &paths); response != nil {
 		response("invalid path params", logger, w)
@@ -148,7 +148,7 @@ func (s *Service) bpsParseRequest(w http.ResponseWriter, r *http.Request, logger
 
 	queries := struct {
 		Broker       swarm.Address `map:"broker"`
-		Owner        []byte        `map:"owner" validate:"omitempty,len=20"`
+		Owner        string        `map:"owner"`
 		Cursor       uint64        `map:"cursor"`
 		Roster       string        `map:"roster"`
 		RosterCursor uint64        `map:"rosterCursor"`
@@ -156,6 +156,18 @@ func (s *Service) bpsParseRequest(w http.ResponseWriter, r *http.Request, logger
 	if response := s.mapStructure(r.URL.Query(), &queries); response != nil {
 		response("invalid query params", logger, w)
 		return bpsRequest{}, false
+	}
+	principal, err := bpsParseAddress(paths.Principal)
+	if err != nil {
+		jsonhttp.BadRequest(w, "invalid principal")
+		return bpsRequest{}, false
+	}
+	var owner []byte
+	if queries.Owner != "" {
+		if owner, err = bpsParseAddress(queries.Owner); err != nil {
+			jsonhttp.BadRequest(w, "invalid owner")
+			return bpsRequest{}, false
+		}
 	}
 	if queries.Broker.IsZero() {
 		jsonhttp.BadRequest(w, "missing broker")
@@ -170,19 +182,32 @@ func (s *Service) bpsParseRequest(w http.ResponseWriter, r *http.Request, logger
 		return bpsRequest{}, false
 	}
 
-	pos, err := bpsPosition(paths.Principal.Bytes(), queries.Cursor, queries.Roster, queries.RosterCursor)
+	pos, err := bpsPosition(principal, queries.Cursor, queries.Roster, queries.RosterCursor)
 	if err != nil {
 		jsonhttp.BadRequest(w, err.Error())
 		return bpsRequest{}, false
 	}
 
 	return bpsRequest{
-		principal: paths.Principal,
+		principal: principal,
 		topic:     paths.Topic,
 		broker:    queries.Broker,
-		owner:     queries.Owner,
+		owner:     owner,
 		position:  pos,
 	}, true
+}
+
+// bpsParseAddress parses an Ethereum address, with or without the 0x prefix.
+// Unlike common.HexToAddress, it refuses anything but exactly 20 bytes.
+func bpsParseAddress(s string) ([]byte, error) {
+	b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != common.AddressLength {
+		return nil, fmt.Errorf("%d bytes, want %d", len(b), common.AddressLength)
+	}
+	return b, nil
 }
 
 // bpsPosition builds a Position from the query. cursor is the principal's next
@@ -206,8 +231,8 @@ func bpsPosition(principal []byte, cursor uint64, roster string, rosterCursor ui
 		if !ok {
 			return pos, fmt.Errorf("%w: %q is not address:index", errBPSInvalidRoster, e)
 		}
-		a, err := hex.DecodeString(strings.TrimPrefix(addr, "0x"))
-		if err != nil || len(a) != common.AddressLength {
+		a, err := bpsParseAddress(addr)
+		if err != nil {
 			return pos, fmt.Errorf("%w: address %q", errBPSInvalidRoster, addr)
 		}
 		if bytes.Equal(a, principal) {
@@ -324,7 +349,7 @@ func (s *Service) bpsRun(conn *websocket.Conn, req bpsRequest, logger log.Logger
 		}
 	}()
 
-	isPrincipal := bytes.Equal(req.owner, req.principal.Bytes())
+	isPrincipal := bytes.Equal(req.owner, req.principal)
 	authTimer := time.NewTimer(bpsAuthTimeout)
 	defer authTimer.Stop()
 	if !isPrincipal {
@@ -333,7 +358,7 @@ func (s *Service) bpsRun(conn *websocket.Conn, req bpsRequest, logger log.Logger
 
 	sess, err := s.bps.Join(ctx, bps.JoinRequest{
 		Broker:   req.broker,
-		Spec:     bps.CohortSpec{Topic: req.topic, Principal: req.principal.Bytes()},
+		Spec:     bps.CohortSpec{Topic: req.topic, Principal: req.principal},
 		Owner:    req.owner,
 		Position: req.position,
 	})

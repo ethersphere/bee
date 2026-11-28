@@ -373,7 +373,44 @@ func TestBPSPreUpgrade(t *testing.T) {
 		}),
 	)
 	jsonhttptest.Request(t, f.client, http.MethodGet, base+"?broker="+f.broker.String()+"&owner=abcd", http.StatusBadRequest)
+	// an address is exactly 20 bytes; common.HexToAddress would pad or cut it
+	for _, bad := range []string{"abcd", principal + "00", "0x" + principal[2:]} {
+		jsonhttptest.Request(t, f.client, http.MethodGet,
+			fmt.Sprintf("/bps/feeds/subscribe/%s/%s?broker=%s", bad, topic, f.broker), http.StatusBadRequest,
+			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
+				Code: http.StatusBadRequest, Message: "invalid principal",
+			}),
+		)
+		jsonhttptest.Request(t, f.client, http.MethodGet, base+"?broker="+f.broker.String()+"&owner="+bad, http.StatusBadRequest,
+			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
+				Code: http.StatusBadRequest, Message: "invalid owner",
+			}),
+		)
+	}
 	jsonhttptest.Request(t, nilClient, http.MethodGet, base+"?broker="+f.broker.String()+owner, http.StatusServiceUnavailable)
+}
+
+// TestBPSAddressPrefix: the principal and the owner may be given with the 0x
+// prefix, as the API declares them.
+func TestBPSAddressPrefix(t *testing.T) {
+	t.Parallel()
+	f := newBPSFixture(t)
+	u := url.URL{
+		Scheme:   "ws",
+		Host:     f.listener,
+		Path:     fmt.Sprintf("/bps/feeds/subscribe/0x%x/%x", f.principal, f.topic),
+		RawQuery: fmt.Sprintf("broker=%s&owner=0x%x", f.broker, f.principal),
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	if err != nil {
+		t.Fatalf("dial %s: %v", u.String(), err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	readChallenge(t, f, conn)
+	req := joinRequest(f)
+	if !bytes.Equal(req.Spec.Principal, f.principal) || !bytes.Equal(req.Owner, f.principal) {
+		t.Fatalf("joined %x as %x, want the principal %x", req.Spec.Principal, req.Owner, f.principal)
+	}
 }
 
 // TestBPSListener: a stream declaring no address, or any but the principal's, listens.
