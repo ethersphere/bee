@@ -805,7 +805,9 @@ func (s *Service) refuse(ctx context.Context, w protobuf.Writer, stream p2p.Stre
 		_ = stream.Reset()
 		return fmt.Errorf("write ack: %w", err)
 	}
-	_ = stream.FullClose()
+	// Close, not FullClose: a refused peer that never closes its side must not
+	// hold this handler for the close deadline.
+	_ = stream.Close()
 	s.logger.Debug("join refused", "status", status, "error", cause)
 	return nil
 }
