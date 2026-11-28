@@ -84,6 +84,7 @@ type Options struct {
 	AuthWaitTimeout  time.Duration // time a pending stream has to send its AUTH
 	FlushTimeout     time.Duration // time to write out the queue of a closing stream
 	HandshakeTimeout time.Duration // time a client's Join waits for the Ack
+	WriteTimeout     time.Duration // time a client's Publish has to write its frame
 	//
 	ProtoBreachBlocklistDuration time.Duration // blocklist duration for a protocol violation
 	InvalidAuthBlocklistDuration time.Duration // blocklist duration for an auth timeout
@@ -100,6 +101,7 @@ var DefaultOptions = Options{
 	AuthWaitTimeout:              30 * time.Second,
 	FlushTimeout:                 5 * time.Second,
 	HandshakeTimeout:             10 * time.Second,
+	WriteTimeout:                 10 * time.Second,
 	QueueCap:                     64,
 	ProtoBreachBlocklistDuration: 10 * time.Minute,
 	InvalidAuthBlocklistDuration: time.Minute,
@@ -133,6 +135,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.HandshakeTimeout > 0 {
 		d.HandshakeTimeout = o.HandshakeTimeout
+	}
+	if o.WriteTimeout > 0 {
+		d.WriteTimeout = o.WriteTimeout
 	}
 	if o.QueueCap > 0 {
 		d.QueueCap = o.QueueCap
@@ -587,6 +592,9 @@ func (s *session) Publish(ctx context.Context, kind Kind, index uint64, chunk []
 	if s.ctx.Err() != nil {
 		return errSessionClosed
 	}
+	// a broker that stops reading must not hold the caller
+	ctx, cancel := context.WithTimeout(ctx, s.svc.opts.WriteTimeout)
+	defer cancel()
 	if err := s.w.WriteMsgWithContext(ctx, f); err != nil {
 		// the write may still be running, so nothing else may be written on
 		// the stream: end the session

@@ -208,72 +208,92 @@ func TestSessionEnd(t *testing.T) {
 	}
 }
 
-// TestFailedWriteEndsSession: a write that is cancelled may still be running,
-// so the session ends: the stream is reset, Err reports the write, and no
-// later Publish writes beside it.
+// TestFailedWriteEndsSession: a write that is cancelled, or that a broker not
+// reading holds past the write timeout, may still be running, so the session
+// ends: the stream is reset, Err reports the write, and no later Publish
+// writes beside it.
 func TestFailedWriteEndsSession(t *testing.T) {
 	t.Parallel()
-	e := newFlushEnv(t, Options{})
-	st := newFlushStream()
-	challenge := make([]byte, ChallengeSize)
-	broker := protobuf.NewWriter(st.pw)
-	go func() { _ = broker.WriteMsg(&pb.Ack{Status: pb.Status_OK, Challenge: challenge}) }()
+	for _, tc := range []struct {
+		name    string
+		opts    Options
+		timeout bool // the write times out; otherwise the caller cancels it
+		want    error
+	}{
+		{"the caller cancels the write", Options{}, false, context.Canceled},
+		{"the write times out", Options{WriteTimeout: 50 * time.Millisecond}, true, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newFlushEnv(t, Options{})
+			st := newFlushStream()
+			challenge := make([]byte, ChallengeSize)
+			broker := protobuf.NewWriter(st.pw)
+			go func() { _ = broker.WriteMsg(&pb.Ack{Status: pb.Status_OK, Challenge: challenge}) }()
 
-	client := New(singleStream{st}, nil, false, log.Noop, Options{})
-	sess, err := client.Join(context.Background(), JoinRequest{
-		Spec:  CohortSpec{Topic: e.spec.Topic, Principal: e.spec.Principal},
-		Owner: e.spec.Principal,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunk := func(index uint64) []byte {
-		t.Helper()
-		id, err := ID(KindAuth, e.spec.Topic, challenge, index)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ch, err := cac.New(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, err := soc.New(id, ch).Sign(e.admin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c.Data()
-	}
+			client := New(singleStream{st}, nil, false, log.Noop, tc.opts)
+			sess, err := client.Join(context.Background(), JoinRequest{
+				Spec:  CohortSpec{Topic: e.spec.Topic, Principal: e.spec.Principal},
+				Owner: e.spec.Principal,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// the principal's AUTH, which it may send at once
+			id, err := ID(KindAuth, e.spec.Topic, challenge, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch, err := cac.New(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := soc.New(id, ch).Sign(e.admin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth := c.Data()
 
-	st.stallWrites()
-	ctx, cancel := context.WithCancel(context.Background())
-	published := make(chan error, 1)
-	go func() { published <- sess.Publish(ctx, KindAuth, 0, chunk(0)) }()
-	select {
-	case <-st.stalled:
-	case err := <-published:
-		t.Fatalf("Publish returned before writing: %v", err)
-	case <-time.After(waitFlush):
-		t.Fatal("the write did not block")
-	}
-	cancel()
-	if err := <-published; !errors.Is(err, context.Canceled) {
-		t.Fatalf("Publish: got %v, want %v", err, context.Canceled)
-	}
+			st.stallWrites()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			published := make(chan error, 1)
+			go func() { published <- sess.Publish(ctx, KindAuth, 0, auth) }()
+			select {
+			case <-st.stalled:
+			case err := <-published:
+				t.Fatalf("Publish returned before writing: %v", err)
+			case <-time.After(waitFlush):
+				t.Fatal("the write did not block")
+			}
+			if !tc.timeout {
+				cancel()
+			}
+			select {
+			case err := <-published:
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("Publish: got %v, want %v", err, tc.want)
+				}
+			case <-time.After(waitFlush):
+				t.Fatal("Publish still blocked")
+			}
 
-	waitClosed(t, sess.Done(), "Done was not closed")
-	if !errors.Is(sess.Err(), context.Canceled) {
-		t.Fatalf("Err: got %v, want the failed write", sess.Err())
-	}
-	if resets, closes := st.ended(); resets != 1 || closes != 0 {
-		t.Fatalf("resets %d, closes %d; want one reset", resets, closes)
-	}
-	if err := sess.Publish(context.Background(), KindAuth, 0, chunk(0)); !errors.Is(err, errSessionClosed) {
-		t.Fatalf("Publish after a failed write: got %v, want %v", err, errSessionClosed)
-	}
-	st.mu.Lock()
-	blocked := st.blocked
-	st.mu.Unlock()
-	if blocked != 1 {
-		t.Fatalf("%d writes started, want 1", blocked)
+			waitClosed(t, sess.Done(), "Done was not closed")
+			if !errors.Is(sess.Err(), tc.want) {
+				t.Fatalf("Err: got %v, want the failed write", sess.Err())
+			}
+			if resets, closes := st.ended(); resets != 1 || closes != 0 {
+				t.Fatalf("resets %d, closes %d; want one reset", resets, closes)
+			}
+			if err := sess.Publish(context.Background(), KindAuth, 0, auth); !errors.Is(err, errSessionClosed) {
+				t.Fatalf("Publish after a failed write: got %v, want %v", err, errSessionClosed)
+			}
+			st.mu.Lock()
+			blocked := st.blocked
+			st.mu.Unlock()
+			if blocked != 1 {
+				t.Fatalf("%d writes started, want 1", blocked)
+			}
+		})
 	}
 }

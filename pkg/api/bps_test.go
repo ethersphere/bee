@@ -67,8 +67,9 @@ type fakeSession struct {
 	closed    <-chan struct{}    // closed by Close
 	cancel    context.CancelFunc // Close, as the session's: a request, any number of times
 
-	publishErr error
-	err        error
+	publishErr  error
+	publishGate chan struct{} // if set, Publish waits for it, as for a slow broker
+	err         error
 }
 
 func newFakeSession() *fakeSession {
@@ -103,6 +104,9 @@ func (f *fakeSession) Publish(_ context.Context, kind bps.Kind, index uint64, b 
 	}
 	if f.publishErr != nil {
 		return f.publishErr
+	}
+	if f.publishGate != nil {
+		<-f.publishGate
 	}
 	f.published <- published{kind: kind, index: index, soc: b}
 	return nil
@@ -611,6 +615,7 @@ func TestBPSCloseCode(t *testing.T) {
 		{bps.ErrNotPublisher, api.BPSCloseInvalidMessage},
 		{api.ErrBPSBrokerGone, api.BPSCloseBrokerGone},
 		{errors.New("stream reset"), api.BPSCloseBrokerGone},
+		{fmt.Errorf("write broadcast: %w", context.DeadlineExceeded), api.BPSCloseBrokerGone},
 		{bps.ErrEndOfStream, api.BPSCloseEndOfStream},
 		{fmt.Errorf("wrapped: %w", bps.ErrEndOfStream), api.BPSCloseEndOfStream},
 		{api.ErrBPSAuthTimeout, api.BPSCloseAuthTimeout},
@@ -663,6 +668,21 @@ func TestBPSAuthTimeout(t *testing.T) {
 		readChallenge(t, f, conn)
 		authenticate(t, f, conn, f.sess.challenge)
 		expectOpen(t, f, conn, 2*timeout)
+	})
+
+	t.Run("an AUTH the broker is slow to take is not overdue", func(t *testing.T) {
+		f := newBPSFixture(t)
+		f.sess.publishGate = make(chan struct{})
+		conn := f.dialPrincipal(t)
+		readChallenge(t, f, conn)
+		auth := f.signedSOC(t, f.signer, bps.KindAuth, f.sess.challenge, 0, nil)
+		if err := conn.WriteMessage(websocket.BinaryMessage, frame(bps.KindAuth, 0, auth)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * timeout)
+		close(f.sess.publishGate)
+		expectPublished(t, f, bps.KindAuth, 0, auth)
+		expectOpen(t, f, conn, 0)
 	})
 
 	t.Run("a listener has no deadline, granted or not", func(t *testing.T) {

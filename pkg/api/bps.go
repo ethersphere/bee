@@ -382,11 +382,13 @@ func bpsHandleOutbox(ctx context.Context, conn *websocket.Conn, sess bps.Session
 		if err != nil {
 			return err
 		}
-		if err := sess.Publish(ctx, kind, index, chunk); err != nil {
-			return err
-		}
+		// the AUTH has arrived: a broker slow to take it is not the client's
+		// fault, and a failed write closes with 4003
 		if kind == bps.KindAuth {
 			authTimer.Stop()
+		}
+		if err := sess.Publish(ctx, kind, index, chunk); err != nil {
+			return err
 		}
 	}
 }
