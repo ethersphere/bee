@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,6 +276,10 @@ func TestShallowReceipt(t *testing.T) {
 func TestShallowReceiptThenValid(t *testing.T) {
 	t.Parallel()
 
+	synctest.Test(t, testShallowReceiptThenValid)
+}
+
+func testShallowReceiptThenValid(t *testing.T) {
 	const radius = 2
 
 	key, err := crypto.GenerateSecp256k1Key()
@@ -303,10 +308,19 @@ func TestShallowReceiptThenValid(t *testing.T) {
 	originBytes[0] ^= 0x80 // po 0
 	origin := swarm.NewAddress(originBytes)
 
-	psShallow, _ := createPushSyncNodeWithRadius(t, shallowPeer, defaultPrices, nil, nil, defaultSigner(chunk), radius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+	psShallow, _ := createPushSyncNodeWithRadius(t, shallowPeer, defaultPrices, nil, nil, shallowSigner(t, chunk.Address(), radius), radius, mock.WithClosestPeerErr(topology.ErrWantSelf))
 	psStorer, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, signer, radius, mock.WithClosestPeerErr(topology.ErrWantSelf))
 
-	recorder := streamtest.New(streamtest.WithProtocols(psShallow.Protocol(), psStorer.Protocol()), streamtest.WithBaseAddr(origin))
+	// Each peer answers with its own handler. The storer answers after the
+	// origin has handled the shallow receipt: the time of the test moves on
+	// only when the origin waits.
+	recorder := streamtest.New(
+		streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+			shallowPeer.String(): psShallow.Protocol(),
+			storer.String():      delayedProtocol(psStorer.Protocol(), time.Second),
+		}),
+		streamtest.WithBaseAddr(origin),
+	)
 	psOrigin, _ := createPushSyncNodeWithRadius(t, origin, defaultPrices, recorder, nil, nil, radius, mock.WithPeers(shallowPeer, storer))
 
 	receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
@@ -394,6 +408,68 @@ func TestForwarderUnwrapsOnce(t *testing.T) {
 			t.Fatalf("got %d unwraps, want 1", got)
 		}
 	})
+}
+
+// TestOriginUnwrap verifies that an origin without a peer that takes the chunk
+// unwraps the chunk only when it keeps the chunk itself.
+func TestOriginUnwrap(t *testing.T) {
+	t.Parallel()
+
+	var (
+		chunk  = testingc.FixtureChunk("7000")
+		origin = swarm.MustParseHexAddress("0000000000000000000000000000000000000000000000000000000000000000")
+		peer   = swarm.MustParseHexAddress("6000000000000000000000000000000000000000000000000000000000000000")
+	)
+
+	for _, tc := range []struct {
+		name        string
+		radius      uint8
+		topology    mock.Option
+		wantErr     error
+		wantUnwraps int32
+	}{
+		{
+			name:        "within AOR",
+			radius:      0,
+			topology:    mock.WithClosestPeerErr(topology.ErrNotFound),
+			wantErr:     topology.ErrWantSelf,
+			wantUnwraps: 1,
+		},
+		{
+			// the only peer gives an error
+			name:        "outside of AOR",
+			radius:      31,
+			topology:    mock.WithPeers(peer),
+			wantErr:     pushsync.ErrOutOfDepthStoring,
+			wantUnwraps: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var unwrapped atomic.Int32
+				unwrap := func(swarm.Chunk) { unwrapped.Add(1) }
+
+				recorder := streamtest.New(
+					streamtest.WithStreamError(func(swarm.Address, string, string, string) error {
+						return errors.New("peer unreachable")
+					}),
+					streamtest.WithBaseAddr(origin),
+				)
+				psOrigin, _ := createPushSyncNodeWithRadius(t, origin, defaultPrices, recorder, unwrap, nil, tc.radius, tc.topology)
+
+				if _, err := psOrigin.PushChunkToClosest(context.Background(), chunk); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got %v, want %v", err, tc.wantErr)
+				}
+				synctest.Wait()
+
+				if got := unwrapped.Load(); got != tc.wantUnwraps {
+					t.Fatalf("got %d unwraps, want %d", got, tc.wantUnwraps)
+				}
+			})
+		})
+	}
 }
 
 // TestForwardToUnhealthyCloserPeer verifies that a forwarder outside of the
@@ -1403,4 +1479,158 @@ func chanFunc(c chan<- struct{}) func(swarm.Chunk) {
 	return func(_ swarm.Chunk) {
 		c <- struct{}{}
 	}
+}
+
+// shallowSigner returns a signer whose overlay is outside the neighborhood of
+// the address at the radius, so that its receipts are shallow.
+func shallowSigner(t *testing.T, addr swarm.Address, radius uint8) crypto.Signer {
+	t.Helper()
+
+	for {
+		key, err := crypto.GenerateSecp256k1Key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer := crypto.NewDefaultSigner(key)
+		pubKey, err := signer.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlay, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if swarm.Proximity(overlay.Bytes(), addr.Bytes()) < radius {
+			return signer
+		}
+	}
+}
+
+// delayedProtocol returns the protocol with handlers that wait for delay
+// before they handle a stream.
+func delayedProtocol(spec p2p.ProtocolSpec, delay time.Duration) p2p.ProtocolSpec {
+	streams := slices.Clone(spec.StreamSpecs)
+	for i := range streams {
+		handler := streams[i].Handler
+		streams[i].Handler = func(ctx context.Context, p p2p.Peer, s p2p.Stream) error {
+			time.Sleep(delay)
+			return handler(ctx, p, s)
+		}
+	}
+	spec.StreamSpecs = streams
+	return spec
+}
+
+// slowStorerSetup builds an origin whose closest peer stores the chunk and
+// answers with a valid receipt only after delay, while enough other peers fail
+// at once to spend the origin's whole push budget before that.
+func slowStorerSetup(t *testing.T, delay time.Duration) (*pushsync.PushSync, swarm.Chunk, swarm.Address) {
+	t.Helper()
+
+	const radius = 2
+
+	key, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := crypto.NewDefaultSigner(key)
+	pubKey, err := signer.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	storer, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := testingc.GenerateValidRandomChunkAt(t, storer, radius)
+
+	psStorer, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, signer, radius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+	spec := delayedProtocol(psStorer.Protocol(), delay)
+
+	// the storer is in the chunk's AOR, so the origin multiplexes and its
+	// budget grows by the extra forwards
+	const failingPeers = 34
+	failing := make(map[string]bool, failingPeers)
+	peers := make([]swarm.Address, 0, failingPeers+1)
+	peers = append(peers, storer)
+	for range failingPeers {
+		b := swarm.RandAddress(t).Bytes()
+		b[0] = chunk.Address().Bytes()[0] ^ 0x80 // po 0: farther than the storer
+		addr := swarm.NewAddress(b)
+		failing[addr.ByteString()] = true
+		peers = append(peers, addr)
+	}
+
+	originBytes := chunk.Address().Clone().Bytes()
+	originBytes[0] ^= 0x80
+	origin := swarm.NewAddress(originBytes)
+
+	recorder := streamtest.New(
+		streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{storer.String(): spec}),
+		streamtest.WithStreamError(func(addr swarm.Address, _, _, _ string) error {
+			if failing[addr.ByteString()] {
+				return errors.New("peer unreachable")
+			}
+			return nil
+		}),
+		streamtest.WithBaseAddr(origin),
+	)
+	psOrigin, _ := createPushSyncNodeWithRadius(t, origin, defaultPrices, recorder, nil, nil, radius, mock.WithPeers(peers...))
+
+	return psOrigin, chunk, storer
+}
+
+// TestOriginWaitsForInflightPush verifies that an origin whose push budget is
+// spent still waits for a push in flight, which it pays for anyway.
+func TestOriginWaitsForInflightPush(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		psOrigin, chunk, storer := slowStorerSetup(t, 10*time.Second)
+
+		receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
+		if err != nil {
+			t.Fatalf("got %v, want the storer's receipt", err)
+		}
+		pub, err := crypto.Recover(receipt.Signature, receipt.Address.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		signedBy, err := crypto.NewOverlayAddress(*pub, 1, receipt.Nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !signedBy.Equal(storer) {
+			t.Fatalf("receipt signed by %s, want the storer %s", signedBy, storer)
+		}
+	})
+}
+
+// TestOriginInflightWaitCancelled verifies that an origin waiting for a push in
+// flight still returns as soon as its context is cancelled.
+func TestOriginInflightWaitCancelled(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 25 * time.Second
+		psOrigin, chunk, _ := slowStorerSetup(t, delay)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(6*time.Second, cancel)
+
+		start := time.Now()
+		if _, err := psOrigin.PushChunkToClosest(ctx, chunk); err == nil {
+			t.Fatal("got nil error, want the push to end")
+		}
+		// the budget is spent at once, so an origin that does not wait for
+		// the push in flight returns before the cancel
+		if elapsed := time.Since(start); elapsed < 6*time.Second || elapsed >= delay {
+			t.Fatalf("returned after %v, want at the cancel after 6s and before the storer answers at %v", elapsed, delay)
+		}
+
+		// let the storer answer, so the push still in flight can end
+		time.Sleep(delay)
+		synctest.Wait()
+	})
 }

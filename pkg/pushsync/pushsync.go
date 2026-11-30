@@ -340,6 +340,13 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Receipt, error) {
 	ps.metrics.TotalOutgoing.Inc()
 	r, err := ps.pushToClosest(ctx, ch, true)
+	// The origin keeps the chunk itself, so no handler of another node
+	// unwraps it for the subscribers of this node.
+	if errors.Is(err, topology.ErrWantSelf) && cac.Valid(ch) {
+		safe.Go(ps.logger, "pushsync-unwrap-ch", func() {
+			ps.unwrap(ch)
+		})
+	}
 	if errors.Is(err, ErrShallowReceipt) {
 		return &Receipt{
 			Address:   swarm.NewAddress(r.Address),
@@ -412,13 +419,22 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 	skip := skippeers.NewList(0)
 	defer skip.Close()
 
-	for sentErrorsLeft > 0 {
+	// An origin whose budget is spent still waits for the pushes in flight:
+	// they run on their own timeout and are paid for when their receipt
+	// arrives, so dropping their result would waste a valid receipt.
+	for sentErrorsLeft > 0 || (origin && inflight > 0) {
 		select {
 		case <-ctx.Done():
 			return nil, ErrNoPush
 		case <-preemptiveTicker:
-			retry()
+			if sentErrorsLeft > 0 {
+				retry()
+			}
 		case <-retryC:
+			if sentErrorsLeft <= 0 {
+				continue
+			}
+
 			// The radius can change between two attempts of one push.
 			if rad, err = ps.radius(); err != nil {
 				return nil, fmt.Errorf("pushsync: storage radius: %w", err)
@@ -462,12 +478,6 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			if errors.Is(err, topology.ErrNotFound) {
 				if inflight == 0 {
 					if ps.fullNode {
-						// a forwarder's handler has already unwrapped the chunk
-						if origin && cac.Valid(ch) {
-							safe.Go(ps.logger, "pushsync-unwrap-ch", func() {
-								ps.unwrap(ch)
-							})
-						}
 						// prefer a shallow peer over self-store when one exists
 						if shallowReceiptResult != nil {
 							return shallowReceiptResult, ErrShallowReceipt
