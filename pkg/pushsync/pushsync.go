@@ -336,6 +336,13 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Receipt, error) {
 	ps.metrics.TotalOutgoing.Inc()
 	r, err := ps.pushToClosest(ctx, ch, true)
+	// The origin keeps the chunk itself, so no handler of another node
+	// unwraps it for the subscribers of this node.
+	if errors.Is(err, topology.ErrWantSelf) && cac.Valid(ch) {
+		safe.Go(ps.logger, "pushsync-unwrap-ch", func() {
+			ps.unwrap(ch)
+		})
+	}
 	if errors.Is(err, ErrShallowReceipt) {
 		return &Receipt{
 			Address:   swarm.NewAddress(r.Address),
@@ -453,12 +460,6 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			if errors.Is(err, topology.ErrNotFound) {
 				if inflight == 0 {
 					if ps.fullNode {
-						// a forwarder's handler has already unwrapped the chunk
-						if origin && cac.Valid(ch) {
-							safe.Go(ps.logger, "pushsync-unwrap-ch", func() {
-								ps.unwrap(ch)
-							})
-						}
 						// prefer a shallow peer over self-store when one exists
 						if shallowReceiptResult != nil {
 							return shallowReceiptResult, ErrShallowReceipt

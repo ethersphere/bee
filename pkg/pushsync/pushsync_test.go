@@ -410,6 +410,68 @@ func TestForwarderUnwrapsOnce(t *testing.T) {
 	})
 }
 
+// TestOriginUnwrap verifies that an origin without a peer that takes the chunk
+// unwraps the chunk only when it keeps the chunk itself.
+func TestOriginUnwrap(t *testing.T) {
+	t.Parallel()
+
+	var (
+		chunk  = testingc.FixtureChunk("7000")
+		origin = swarm.MustParseHexAddress("0000000000000000000000000000000000000000000000000000000000000000")
+		peer   = swarm.MustParseHexAddress("6000000000000000000000000000000000000000000000000000000000000000")
+	)
+
+	for _, tc := range []struct {
+		name        string
+		radius      uint8
+		topology    mock.Option
+		wantErr     error
+		wantUnwraps int32
+	}{
+		{
+			name:        "within AOR",
+			radius:      0,
+			topology:    mock.WithClosestPeerErr(topology.ErrNotFound),
+			wantErr:     topology.ErrWantSelf,
+			wantUnwraps: 1,
+		},
+		{
+			// the only peer gives an error
+			name:        "outside of AOR",
+			radius:      31,
+			topology:    mock.WithPeers(peer),
+			wantErr:     pushsync.ErrOutOfDepthStoring,
+			wantUnwraps: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				var unwrapped atomic.Int32
+				unwrap := func(swarm.Chunk) { unwrapped.Add(1) }
+
+				recorder := streamtest.New(
+					streamtest.WithStreamError(func(swarm.Address, string, string, string) error {
+						return errors.New("peer unreachable")
+					}),
+					streamtest.WithBaseAddr(origin),
+				)
+				psOrigin, _ := createPushSyncNodeWithRadius(t, origin, defaultPrices, recorder, unwrap, nil, tc.radius, tc.topology)
+
+				if _, err := psOrigin.PushChunkToClosest(context.Background(), chunk); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got %v, want %v", err, tc.wantErr)
+				}
+				synctest.Wait()
+
+				if got := unwrapped.Load(); got != tc.wantUnwraps {
+					t.Fatalf("got %d unwraps, want %d", got, tc.wantUnwraps)
+				}
+			})
+		})
+	}
+}
+
 // TestForwardToUnhealthyCloserPeer verifies that a forwarder outside of the
 // chunk's AOR does not claim to be the closest node only because the closer
 // peer is unhealthy: it forwards the chunk to that peer.
