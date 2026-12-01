@@ -292,15 +292,13 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 			logger.Error(nil, "access control upload failed")
 			switch {
 			case errors.Is(err, accesscontrol.ErrNotFound):
-				jsonhttp.NotFound(ow, "act or history entry not found")
+				jsonhttp.NotFound(w, "act or history entry not found")
 			case errors.Is(err, accesscontrol.ErrInvalidPublicKey) || errors.Is(err, accesscontrol.ErrSecretKeyInfinity):
-				jsonhttp.BadRequest(ow, "invalid public key")
+				jsonhttp.BadRequest(w, "invalid public key")
 			case errors.Is(err, accesscontrol.ErrUnexpectedType):
-				jsonhttp.BadRequest(ow, "failed to create history")
-			case errors.Is(err, postage.ErrBucketFull):
-				jsonhttp.PaymentRequired(ow, "batch is overissued")
+				jsonhttp.BadRequest(w, "failed to create history")
 			default:
-				jsonhttp.InternalServerError(ow, errActUpload)
+				jsonhttp.InternalServerError(w, errActUpload)
 			}
 			return
 		}
