@@ -29,6 +29,7 @@ import (
 	mockac "github.com/ethersphere/bee/v2/pkg/accesscontrol/mock"
 	accountingmock "github.com/ethersphere/bee/v2/pkg/accounting/mock"
 	"github.com/ethersphere/bee/v2/pkg/api"
+	"github.com/ethersphere/bee/v2/pkg/bps"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/feeds"
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline"
@@ -96,6 +97,7 @@ type testServerOptions struct {
 	Resolver                    resolver.Interface
 	Pss                         pss.Interface
 	Gsoc                        gsoc.Listener
+	Bps                         bps.Interface
 	WsPath                      string
 	WsPingPeriod                time.Duration
 	ChunkDeliveryWriteDeadline  time.Duration
@@ -216,6 +218,7 @@ func newTestServer(t *testing.T, o testServerOptions) (*http.Client, *websocket.
 		Resolver:        o.Resolver,
 		Pss:             o.Pss,
 		Gsoc:            o.Gsoc,
+		Bps:             o.Bps,
 		FeedFactory:     o.Feeds,
 		Post:            o.Post,
 		AccessControl:   o.AccessControl,
@@ -817,8 +820,8 @@ func newTestPostService() postage.Service {
 			batchOk,
 			big.NewInt(3),
 			// batch depth over bucket depth: uploads here are a handful of
-			// chunks with random addresses, and a batch fails the whole
-			// request once one bucket is full, so leave enough room per
+			// chunks with random addresses, and an immutable batch fails the
+			// whole request once one bucket is full, so leave enough room per
 			// bucket for several of them to collide.
 			16,
 			10,

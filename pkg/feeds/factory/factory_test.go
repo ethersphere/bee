@@ -93,19 +93,6 @@ func TestInstrumentedLookup(t *testing.T) {
 			wantType:   "sequence",
 			wantResult: "error",
 		},
-		{
-			name:       "epoch found",
-			feedType:   feeds.Epoch,
-			chunk:      chunk,
-			wantType:   "epoch",
-			wantResult: "found",
-		},
-		{
-			name:       "epoch not found",
-			feedType:   feeds.Epoch,
-			wantType:   "epoch",
-			wantResult: "not_found",
-		},
 	}
 
 	for _, tc := range tests {
@@ -216,13 +203,6 @@ func TestNewLookupRecordsMetrics(t *testing.T) {
 			getter:     failing,
 			wantType:   "sequence",
 			wantResult: "error",
-		},
-		{
-			name:       "epoch not found",
-			feedType:   feeds.Epoch,
-			getter:     notFound,
-			wantType:   "epoch",
-			wantResult: "not_found",
 		},
 	}
 

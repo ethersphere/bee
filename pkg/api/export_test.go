@@ -98,7 +98,7 @@ type (
 	SwapCashoutStatusResult           = swapCashoutStatusResult
 	TransactionInfo                   = transactionInfo
 	TransactionPendingList            = transactionPendingList
-	TransactionHashResponse           = transactionHashResponse
+	TransactionResendResponse         = transactionResendResponse
 	TagResponse                       = tagResponse
 	ReserveStateResponse              = reserveStateResponse
 	ChainStateResponse                = chainStateResponse
@@ -114,6 +114,7 @@ type (
 	StakeDepositErrorResponse         = stakeDepositErrorResponse
 	GetWithdrawableResponse           = getWithdrawableResponse
 	StakeTransactionReponse           = stakeTransactionReponse
+	TxReceiptTimeoutResponse          = txReceiptTimeoutResponse
 	StatusSnapshotResponse            = statusSnapshotResponse
 	StatusResponse                    = statusResponse
 	RedistributionStatusResponse      = redistributionStatusResponse
@@ -121,18 +122,25 @@ type (
 )
 
 var (
-	ErrCantBalance           = errCantBalance
-	ErrCantBalances          = errCantBalances
-	HttpErrGetAccountingInfo = httpErrGetAccountingInfo
-	ErrNoBalance             = errNoBalance
-	ErrCantSettlementsPeer   = errCantSettlementsPeer
-	ErrCantSettlements       = errCantSettlements
-	ErrChequebookBalance     = errChequebookBalance
-	ErrInvalidAddress        = errInvalidAddress
-	ErrUnknownTransaction    = errUnknownTransaction
-	ErrCantGetTransaction    = errCantGetTransaction
-	ErrCantResendTransaction = errCantResendTransaction
-	ErrAlreadyImported       = errAlreadyImported
+	ErrCantBalance            = errCantBalance
+	ErrCantBalances           = errCantBalances
+	HttpErrGetAccountingInfo  = httpErrGetAccountingInfo
+	ErrNoBalance              = errNoBalance
+	ErrCantSettlementsPeer    = errCantSettlementsPeer
+	ErrCantSettlements        = errCantSettlements
+	ErrChequebookBalance      = errChequebookBalance
+	ErrUnknownTransaction     = errUnknownTransaction
+	ErrCantGetTransaction     = errCantGetTransaction
+	ErrCantResendTransaction  = errCantResendTransaction
+	ErrCantCancelTransaction  = errCantCancelTransaction
+	ErrCancelUnderpriced      = errCancelUnderpriced
+	ErrAlreadyImported        = errAlreadyImported
+	ErrReplacementUnderpriced = errReplacementUnderpriced
+	ErrNonceUsed              = errNonceUsed
+	ErrSuperseded             = errSuperseded
+	ErrCancellation           = errCancellation
+	ErrNotInResendChain       = errNotInResendChain
+	ErrInvalidFeeBump         = errInvalidFeeBump
 )
 
 type (
@@ -202,4 +210,29 @@ func (s *Service) SetChunkStreamTimeouts(writeDeadline, downloadTimeout, readTim
 	if readTimeout > 0 {
 		s.chunkStreamReadTimeout = readTimeout
 	}
+}
+
+const (
+	BPSCloseInvalidSOC     = bpsCloseInvalidSOC
+	BPSCloseInvalidMessage = bpsCloseInvalidMessage
+	BPSCloseBrokerGone     = bpsCloseBrokerGone
+	BPSCloseEndOfStream    = bpsCloseEndOfStream
+	BPSCloseAuthTimeout    = bpsCloseAuthTimeout
+	BPSGranted             = bpsGranted
+)
+
+var (
+	ErrBPSInvalidMessage = errBPSInvalidMessage
+	ErrBPSAuthTimeout    = errBPSAuthTimeout
+	ErrBPSBrokerGone     = errBPSBrokerGone
+	ErrBPSShutdown       = errBPSShutdown
+	BPSCloseCode         = bpsCloseCode
+)
+
+// SetBPSAuthTimeout overrides the auth timeout and returns a restore func.
+// Callers must not run in parallel with other bps tests.
+func SetBPSAuthTimeout(d time.Duration) func() {
+	prev := bpsAuthTimeout
+	bpsAuthTimeout = d
+	return func() { bpsAuthTimeout = prev }
 }
