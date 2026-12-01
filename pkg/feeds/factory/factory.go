@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ethersphere/bee/v2/pkg/feeds"
-	"github.com/ethersphere/bee/v2/pkg/feeds/epochs"
 	"github.com/ethersphere/bee/v2/pkg/feeds/sequence"
 	m "github.com/ethersphere/bee/v2/pkg/metrics"
 	storage "github.com/ethersphere/bee/v2/pkg/storage"
@@ -36,8 +35,6 @@ func (f *factory) NewLookup(t feeds.Type, feed *feeds.Feed) (feeds.Lookup, error
 	switch t {
 	case feeds.Sequence:
 		lookup = sequence.NewAsyncFinder(f.Getter, feed)
-	case feeds.Epoch:
-		lookup = epochs.NewAsyncFinder(f.Getter, feed)
 	default:
 		return nil, feeds.ErrFeedTypeNotFound
 	}
@@ -71,8 +68,6 @@ func lookupType(t feeds.Type) string {
 	switch t {
 	case feeds.Sequence:
 		return "sequence"
-	case feeds.Epoch:
-		return "epoch"
 	default:
 		return "unknown"
 	}
