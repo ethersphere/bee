@@ -305,7 +305,7 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Error(nil, "store manifest failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(ow, "store manifest failed")
 		}
@@ -327,7 +327,7 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, accesscontrol.ErrUnexpectedType):
 				jsonhttp.BadRequest(ow, "failed to create history")
 			case errors.Is(err, postage.ErrBucketFull):
-				jsonhttp.PaymentRequired(ow, "batch is overissued")
+				jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 			default:
 				jsonhttp.InternalServerError(ow, errActUpload)
 			}

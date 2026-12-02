@@ -111,7 +111,7 @@ func (s *Service) bytesUploadHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Error(nil, "split write all failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(ow, "split write all failed")
 		}
@@ -134,7 +134,7 @@ func (s *Service) bytesUploadHandler(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, accesscontrol.ErrUnexpectedType):
 				jsonhttp.BadRequest(ow, "failed to create history")
 			case errors.Is(err, postage.ErrBucketFull):
-				jsonhttp.PaymentRequired(ow, "batch is overissued")
+				jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 			default:
 				jsonhttp.InternalServerError(ow, errActUpload)
 			}

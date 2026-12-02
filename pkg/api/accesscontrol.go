@@ -396,7 +396,7 @@ func (s *Service) actGrantRevokeHandler(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, accesscontrol.ErrUnexpectedType):
 			jsonhttp.BadRequest(ow, "failed to create history")
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(ow, errActGranteeList)
 		}
@@ -560,7 +560,7 @@ func (s *Service) actCreateGranteesHandler(w http.ResponseWriter, r *http.Reques
 		case errors.Is(err, accesscontrol.ErrUnexpectedType):
 			jsonhttp.BadRequest(ow, "failed to create history")
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(ow, errActGranteeList)
 		}

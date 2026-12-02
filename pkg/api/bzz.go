@@ -216,7 +216,7 @@ func (s *Service) fileUploadHandler(
 		logger.Error(nil, "file store failed", "file_name", queries.FileName)
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(w, errFileStore)
 		}
@@ -295,7 +295,7 @@ func (s *Service) fileUploadHandler(
 		logger.Error(nil, "manifest store failed", "file_name", queries.FileName)
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(w, "manifest store failed")
 		}
@@ -318,7 +318,7 @@ func (s *Service) fileUploadHandler(
 			case errors.Is(err, accesscontrol.ErrUnexpectedType):
 				jsonhttp.BadRequest(w, "failed to create history")
 			case errors.Is(err, postage.ErrBucketFull):
-				jsonhttp.PaymentRequired(w, "batch is overissued")
+				jsonhttp.PaymentRequired(w, msgBatchOverissued)
 			default:
 				jsonhttp.InternalServerError(w, errActUpload)
 			}

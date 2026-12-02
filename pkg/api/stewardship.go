@@ -17,6 +17,8 @@ import (
 	"github.com/gorilla/mux"
 )
 
+const msgSaveStamper = "unable to save stamper data"
+
 // StewardshipPutHandler re-uploads root hash and all of its underlying associated chunks to the network.
 func (s *Service) stewardshipPutHandler(w http.ResponseWriter, r *http.Request) {
 	logger := s.logger.WithName("put_stewardship").Build()
@@ -72,7 +74,7 @@ func (s *Service) stewardshipPutHandler(w http.ResponseWriter, r *http.Request) 
 		logger.Debug("re-upload failed", "chunk_address", paths.Address, "error", err)
 		logger.Error(nil, "re-upload failed")
 		if errors.Is(err, postage.ErrBucketFull) {
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		} else {
 			jsonhttp.InternalServerError(w, "re-upload failed")
 		}
@@ -80,9 +82,9 @@ func (s *Service) stewardshipPutHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if saveErr != nil {
-		logger.Debug("unable to save stamper data", "batchID", batchID, "error", saveErr)
-		logger.Error(nil, "unable to save stamper data")
-		jsonhttp.InternalServerError(w, "unable to save stamper data")
+		logger.Debug(msgSaveStamper, "batchID", batchID, "error", saveErr)
+		logger.Error(nil, msgSaveStamper)
+		jsonhttp.InternalServerError(w, msgSaveStamper)
 		return
 	}
 

@@ -206,7 +206,7 @@ func (s *Service) socUploadHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Debug("write chunk failed", "chunk_address", sch.Address(), "error", err)
 		logger.Error(nil, "write chunk failed")
 		if errors.Is(err, postage.ErrBucketFull) {
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		} else {
 			jsonhttp.BadRequest(ow, "chunk write error")
 		}
