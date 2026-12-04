@@ -14,7 +14,8 @@ Rev 10 (2026-12-04): three parts, the nexum way. The core (vertex's role) serves
 The envelope (nectar's role) is the feature code: files, manifests, feeds, access control, messaging, pinning, stamping.
 The APIs (dipper's role) are separate programs that use the envelope and talk to the core through RPC; bee's HTTP API
 is one of them, and users can use it or build their own. Running an API and the core in one binary stays possible as
-packaging (acud's POC). All rev 9.1 fixes kept. Earlier revisions in history/. Not submitted. -->
+packaging (acud's POC). All rev 9.1 fixes kept. Rev 10.1: aligned with the Chunk RPC SWIP, which this one extends: node-stamping shorthand
+batch_id = 8 on upload, loopback-or-socket default, relation stated. Earlier revisions in history/. Not submitted. -->
 
 # Core Node Interface
 
@@ -27,7 +28,7 @@ Split a Swarm node into three parts:
 
 The core offers a small set of **primitives** through its RPC: chunks in and out, upload tracking, retention, postage, events, keys and status. It knows nothing about files, manifests or HTTP. The envelope builds every feature on those primitives. An API presents the features to its users, whether that is bee's HTTP API (unchanged for bee-js and every existing user), a command-line tool, an app, or something nobody has written yet.
 
-This SWIP fixes the core's side: the line, the primitives that cross it, and the RPC that carries them.
+This SWIP fixes the core's side: the line, the primitives that cross it, and the RPC that carries them. The chunk service and status are also specified on their own, as the *Chunk RPC* SWIP; this one extends it without changing anything it defines.
 
 ## Motivation
 
@@ -210,7 +211,7 @@ Further rules:
 - The core computes the chunk's identity from `address` and `data`.
 - For an identity already stamped on this batch it MUST reuse that index with a newer timestamp, as bee's stamper does today. Otherwise it assigns a new index in the address's bucket from its issuer state.
 - Two different identities MUST NOT receive the same index on the same batch.
-- Upload stays a single path: stamp first, then `UploadChunk`.
+- Upload stays a single path: stamp first, then `UploadChunk`. An `UploadChunk` with an empty `stamp` and a `batch_id` is shorthand for exactly that (as in the Chunk RPC SWIP).
 
 #### 5.4 Retention
 
@@ -282,8 +283,8 @@ Keys that exist only for envelope features (bee's PSS key) belong to the API tha
 ### 7. Security
 
 - **Where the core listens.** On the Swarm network, and on its RPC endpoint, nowhere else.
-  - The RPC listens by default only on a Unix domain socket with owner-only permissions.
-  - Any TCP address requires an authenticated channel (mutual TLS or equivalent).
+  - The RPC listens by default only on loopback or on a Unix domain socket with owner-only permissions.
+  - Any other address requires an authenticated channel (mutual TLS or equivalent).
   - Users never reach the core directly: they reach an API.
 - **Restricted capabilities.**
   - `postage.stamp` (spends the node's batches), `retention` (consumes its storage) and `events.content` (exposes everything it receives) are offered only in process, on the local socket, or on an authenticated channel.
@@ -350,6 +351,7 @@ message UploadChunkRequest {
   bool validate = 5;          // ignored: the core always validates
   Mode mode = 6;              // added
   uint64 ref = 7;             // added: opaque, echoed on Events for DEFERRED
+  bytes batch_id = 8;         // added: node stamping shorthand (postage.stamp), used when stamp is empty
 }
 message UploadReceipt { bytes address = 1; bytes storer = 2; bytes signature = 3; bytes nonce = 4; uint32 storage_radius = 5; }
 message UploadChunkResponse { oneof result { UploadReceipt receipt = 1; ChunkError error = 2; } }
@@ -528,7 +530,7 @@ Its merged graph of bee's 37 user routes shows about fifty distinct core call si
 - uploads read back what they just wrote, locally only → `SOURCE_LOCAL`;
 - tags live in the storer's own index store → envelope-owned state.
 
-**RPC: vertex's shape, kept.** vertex `chunk.proto` is the only chunk RPC with an independent client in use. Keeping its messages and field numbers makes vertex conformant by a rename and lets dipper drive a bee core. Additions are limited to what bee's API needs:
+**RPC: vertex's shape, kept.** vertex `chunk.proto` is the only chunk RPC with an independent client in use. Keeping its messages and field numbers makes vertex conformant by a rename and lets dipper drive a bee core. The chunk service and status are specified on their own in the Chunk RPC SWIP; this SWIP's additions (fields 3, 6, 7 and the services beyond `Chunk` and `Status`) are exactly the ones that SWIP reserves. Additions are limited to what bee's API needs:
 - error codes, so a client can tell retryable from final;
 - cache and source hints (`Swarm-Cache`, stewardship, local read-back);
 - `CacheChunk`, for chunks the envelope reconstructs;
@@ -598,7 +600,7 @@ Bee's existing batches, though, are owned by the node key. So `StampChunk` lets 
 7. **Streams and bounds.** One reply per request, out of order, each with its address. The stream survives invalid items. Memory plateaus under a flood.
 8. **Capabilities.** A bootnode offers `Status` only. A light node answers `HasChunk` without error. `Status` lists exactly what is registered.
 9. **Exposure.**
-   - By default the RPC listens only on an owner-only Unix socket.
+   - By default the RPC listens only on loopback or an owner-only Unix socket.
    - `postage.stamp`, `retention` and `events.content` are refused on an unauthenticated remote channel.
    - `keys.agree` is refused on any remote channel.
 10. **Interop.** dipper's chunk and mantaray commands succeed against a bee core. The `Chunk` suite passes against vertex.
