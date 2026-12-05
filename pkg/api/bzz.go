@@ -328,7 +328,7 @@ func (s *Service) fileUploadHandler(
 	if err != nil {
 		logger.Debug("done split failed", "reference", manifestReference, "error", err)
 		logger.Error(nil, "done split failed")
-		jsonhttp.InternalServerError(w, "done split failed")
+		jsonhttp.InternalServerError(w, uploadDoneError(err, "done split failed"))
 		tracing.RecordError(span, err, attribute.String("swarm.operation.action", "putter.Done"))
 		return
 	}

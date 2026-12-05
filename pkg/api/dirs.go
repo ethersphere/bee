@@ -124,7 +124,7 @@ func (s *Service) dirUploadHandler(
 	if err != nil {
 		logger.Debug("store dir failed", "error", err)
 		logger.Error(nil, "store dir failed")
-		jsonhttp.InternalServerError(w, errDirectoryStore)
+		jsonhttp.InternalServerError(w, uploadDoneError(err, errDirectoryStore))
 		tracing.RecordError(span, err, attribute.String("swarm.operation.action", "putter.Done"))
 		return
 	}

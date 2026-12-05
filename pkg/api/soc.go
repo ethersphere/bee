@@ -213,7 +213,7 @@ func (s *Service) socUploadHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logger.Debug("done split failed", "error", err)
 		logger.Error(nil, "done split failed")
-		jsonhttp.InternalServerError(ow, "done split failed")
+		jsonhttp.InternalServerError(ow, uploadDoneError(err, "done split failed"))
 		return
 	}
 	if tag != 0 {
