@@ -150,6 +150,10 @@ var (
 	batchIdOrStampSig = fmt.Sprintf("Either '%s' or '%s' header must be set in the request", SwarmPostageStampHeader, SwarmPostageBatchIdHeader)
 )
 
+// msgBatchOverissued is the response message for uploads that hit a full
+// collision bucket of an immutable batch.
+const msgBatchOverissued = "batch is overissued"
+
 // Storer interface provides the functionality required from the local storage
 // component of the node.
 type Storer interface {
