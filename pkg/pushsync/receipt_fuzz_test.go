@@ -45,17 +45,27 @@ func FuzzCheckReceipt(f *testing.F) {
 	self := swarm.MustParseHexAddress("7000000000000000000000000000000000000000000000000000000000000000")
 
 	f.Fuzz(func(t *testing.T, address, signature, nonce []byte, storageRadius uint32) {
-		ps, _ := createPushSyncNodeWithRadius(
-			t, self, defaultPrices, nil, nil, fuzzSigner, radius,
+		ps, _ := createPushSyncNodeWithTolerance(
+			t, self, defaultPrices, nil, nil, fuzzSigner, radius, 1,
 			mock.WithClosestPeerErr(topology.ErrWantSelf),
 		)
 
-		// must not panic; any returned error is an acceptable outcome
-		_ = ps.CheckReceipt(&pb.Receipt{
+		receipt := &pb.Receipt{
 			Address:       address,
 			Signature:     signature,
 			Nonce:         nonce,
 			StorageRadius: storageRadius,
-		})
+		}
+
+		// must not panic; any returned error is an acceptable outcome
+		_ = ps.CheckReceipt(receipt)
+
+		// a storer outside of its own reported radius is never tolerated
+		for _, r := range []uint8{0, radius, swarm.MaxPO} {
+			po := uint8(storageRadius % (uint32(swarm.MaxPO) + 1))
+			if ps.Tolerated(receipt, po, r) && uint32(po) < storageRadius {
+				t.Fatalf("tolerated a receipt with proximity %d below the storage radius %d", po, storageRadius)
+			}
+		}
 	})
 }
