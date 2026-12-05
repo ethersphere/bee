@@ -29,6 +29,7 @@ type metrics struct {
 	ReceiptDepth            *prometheus.CounterVec
 	ShallowReceiptDepth     *prometheus.CounterVec
 	ShallowReceipt          prometheus.Counter
+	ToleratedReceipt        prometheus.Counter
 	OverdraftRefresh        prometheus.Counter
 	OutOfDepthStoring       prometheus.Counter
 	OriginNoPeersLeft       prometheus.Counter
@@ -145,6 +146,12 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 			Subsystem: subsystem,
 			Name:      "shallow_receipt",
 			Help:      "Total shallow receipts.",
+		}),
+		ToleratedReceipt: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: m.Namespace,
+			Subsystem: subsystem,
+			Name:      "tolerated_receipt",
+			Help:      "Total pushes that ended with a tolerated shallow receipt.",
 		}),
 		ReceiptDepth: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
