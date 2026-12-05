@@ -44,6 +44,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/postage/postagecontract"
 	"github.com/ethersphere/bee/v2/pkg/pss"
+	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/resolver"
 	"github.com/ethersphere/bee/v2/pkg/resolver/client/ens"
 	"github.com/ethersphere/bee/v2/pkg/resolver/multiresolver"
@@ -138,6 +139,7 @@ var (
 	errInvalidContentType               = errors.New("invalid content-type")
 	errDirectoryStore                   = errors.New("could not store directory")
 	errFileStore                        = errors.New("could not store file")
+	errCouldNotSync                     = errors.New("could not sync chunk")
 	errInvalidPostageBatch              = errors.New("invalid postage batch id")
 	errBatchUnusable                    = errors.New("batch not usable")
 	errOperationSupportedOnlyInFullMode = errors.New("operation is supported only in full mode")
@@ -1126,6 +1128,15 @@ func CalculateNumberOfChunks(contentLength int64, isEncrypted bool) int64 {
 	}
 
 	return int64(totalChunks) + 1
+}
+
+// uploadDoneError returns the response for an error of putter.Done: a chunk
+// that could not be synced is reported as such, any other error as fallback.
+func uploadDoneError(err error, fallback any) any {
+	if errors.Is(err, pusher.ErrCouldNotSync) {
+		return errCouldNotSync
+	}
+	return fallback
 }
 
 // defaultUploadMethod returns true for deferred when the deferred header is not present.
