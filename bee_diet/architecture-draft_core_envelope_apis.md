@@ -1,13 +1,11 @@
 ---
-SWIP: <to be assigned>
-title: Core Node Interface
+title: "Bee Diet architecture draft: core, envelope and APIs"
 author: Calin Martinconi (@martinconic)
-discussions-to: <URL>
-status: Draft
-type: Standards Track
-category: Interface
+status: Background — not proposed as a SWIP
 created: 2026-12-03
 ---
+
+> **Status: background architecture notes, not a SWIP proposal.** The SWIP for Bee Diet is the much narrower *Chunk RPC* (`swip-draft_chunk_rpc.md`), as agreed in the 2026-12-04 bee diet meeting. This document keeps the wider exploration: core, envelope and APIs, the primitives a full port of bee's API would need, a route-by-route map, migration notes. Its wire details (gRPC, `HasChunk`, node stamping via `batch_id` / `StampChunk`, a `Status` service) predate that decision and differ from the Chunk RPC; read them as exploration, not as the contract.
 
 <!-- Bee Diet task 0.
 Rev 10 (2026-12-04): three parts, the nexum way. The core (vertex's role) serves the core node interface over RPC.
@@ -17,7 +15,7 @@ is one of them, and users can use it or build their own. Running an API and the 
 packaging (acud's POC). All rev 9.1 fixes kept. Rev 10.1: aligned with the Chunk RPC SWIP, which this one extends: node-stamping shorthand
 batch_id = 8 on upload, loopback-or-socket default, relation stated. Earlier revisions in history/. Not submitted. -->
 
-# Core Node Interface
+# Bee Diet architecture draft: core, envelope and APIs
 
 ## Simple Summary
 
