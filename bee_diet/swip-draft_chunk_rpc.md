@@ -30,7 +30,6 @@ package swarm.chunk.v1;
 service Chunk {
   rpc RetrieveChunk(RetrieveChunkRequest) returns (RetrieveChunkResponse);
   rpc UploadChunk(UploadChunkRequest)     returns (UploadChunkResponse);
-  rpc HasChunk(HasChunkRequest)           returns (HasChunkResponse);
 }
 
 enum ChunkType { CHUNK_TYPE_CONTENT = 0; CHUNK_TYPE_SINGLE_OWNER = 1; }
@@ -49,9 +48,6 @@ message RetrieveChunkResponse { oneof result { RetrievedChunk chunk = 1; ChunkEr
 message UploadChunkRequest  { bytes data = 1; bytes stamp = 2; bytes address = 3; ChunkType chunk_type = 4; }
 message UploadReceipt       { bytes address = 1; bytes storer = 2; bytes signature = 3; bytes nonce = 4; uint32 storage_radius = 5; }
 message UploadChunkResponse { oneof result { UploadReceipt receipt = 1; ChunkError error = 2; } }
-
-message HasChunkRequest  { bytes address = 1; }
-message HasChunkResponse { bytes address = 1; bool exists = 2; ChunkError error = 3; }
 ```
 
 **Chunk data.**
@@ -69,8 +65,6 @@ message HasChunkResponse { bytes address = 1; bool exists = 2; ChunkError error 
 - The data MUST be a valid CAC or SOC for `address`. `CHUNK_TYPE_CONTENT` (0) means the address decides; `CHUNK_TYPE_SINGLE_OWNER` is checked.
 - The node pushes the chunk and replies once a storer has taken custody. The receipt's `storer` is the overlay recovered from the receipt signature.
 
-**HasChunk.** Local only; never touches the network.
-
 **Errors.** A failed operation returns a `ChunkError` carrying the address it concerns:
 
 | code | meaning | caller |
@@ -87,7 +81,8 @@ message HasChunkResponse { bytes address = 1; bool exists = 2; ChunkError error 
 
 ## Rationale
 
-- **Shape.** Messages and field numbers follow vertex's chunk service (`vertex.swarm.chunk.v1`), the only chunk RPC with an independent client today (dipper). vertex conforms by renaming its package. The additions are only error codes, a cache hint and an error on `HasChunk`.
+- **Shape.** Messages and field numbers follow vertex's chunk service (`vertex.swarm.chunk.v1`), the only chunk RPC with an independent client today (dipper). vertex conforms by renaming its package. The additions are only error codes and a cache hint.
+- **No local presence check.** vertex also has `HasChunk`. It is left out: whether one node holds a chunk says little about whether the network has it, and a method can be added later without breaking anything, while removing one cannot.
 - **No transport here.** Which transports fit which workloads (memory, throughput, language support) is being measured. Different uses may need different bindings: a large local upload is not a browser read. The contract stays the same across them.
 - **No stamping in the node.** Stamping with node-owned keys ties the uploader's identity to the node's overlay and address, and a "stamp this for me" call would only move today's coupling into the contract. Stamp issuance belongs with the caller.
 - **Status codes.** `NOT_FOUND` and `UNAVAILABLE` follow bee's current meaning. vertex uses them the other way round today.
@@ -101,7 +96,6 @@ message HasChunkResponse { bytes address = 1; bool exists = 2; ChunkError error 
 
 1. A CAC and a SOC, validly stamped, upload with a receipt and retrieve unchanged.
 2. A wrong address or a wrong declared type is `INVALID`, and nothing is pushed.
-3. `HasChunk` never touches the network.
 
 ## Open Questions
 
