@@ -410,9 +410,9 @@ func TestForwarderUnwrapsOnce(t *testing.T) {
 	})
 }
 
-// TestOriginUnwrap verifies that an origin without a peer that takes the chunk
-// unwraps the chunk only when it keeps the chunk itself.
-func TestOriginUnwrap(t *testing.T) {
+// TestOriginNoUnwrap verifies that an origin without a peer that takes the
+// chunk does not unwrap the chunk, whether it keeps the chunk or not.
+func TestOriginNoUnwrap(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -422,26 +422,23 @@ func TestOriginUnwrap(t *testing.T) {
 	)
 
 	for _, tc := range []struct {
-		name        string
-		radius      uint8
-		topology    mock.Option
-		wantErr     error
-		wantUnwraps int32
+		name     string
+		radius   uint8
+		topology mock.Option
+		wantErr  error
 	}{
 		{
-			name:        "within AOR",
-			radius:      0,
-			topology:    mock.WithClosestPeerErr(topology.ErrNotFound),
-			wantErr:     topology.ErrWantSelf,
-			wantUnwraps: 1,
+			name:     "within AOR",
+			radius:   0,
+			topology: mock.WithClosestPeerErr(topology.ErrNotFound),
+			wantErr:  topology.ErrWantSelf,
 		},
 		{
 			// the only peer gives an error
-			name:        "outside of AOR",
-			radius:      31,
-			topology:    mock.WithPeers(peer),
-			wantErr:     pushsync.ErrOutOfDepthStoring,
-			wantUnwraps: 0,
+			name:     "outside of AOR",
+			radius:   31,
+			topology: mock.WithPeers(peer),
+			wantErr:  pushsync.ErrOutOfDepthStoring,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -464,8 +461,8 @@ func TestOriginUnwrap(t *testing.T) {
 				}
 				synctest.Wait()
 
-				if got := unwrapped.Load(); got != tc.wantUnwraps {
-					t.Fatalf("got %d unwraps, want %d", got, tc.wantUnwraps)
+				if got := unwrapped.Load(); got != 0 {
+					t.Fatalf("got %d unwraps, want 0", got)
 				}
 			})
 		})
