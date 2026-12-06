@@ -1,7 +1,7 @@
 ---
 SWIP: <to be assigned>
 title: Chunk RPC
-author: Calin Martinconi (@martinconic)
+author: Calin Martinconi (@martinconic), Akrem Chabchoub
 discussions-to: <URL>
 status: Draft
 type: Standards Track
@@ -21,7 +21,9 @@ This SWIP defines two operations, `RetrieveChunk` and `UploadChunk`, with their 
 
 ## Motivation
 
-Everything users store in Swarm is built from chunks; files, manifests and feeds are conventions on top of them. Programs that implement those conventions need a node only to read and write chunks. bee offers that today only inside its HTTP API; vertex offers a chunk service of its own. A small, shared contract lets such programs run against any node, wherever they live.
+A bee node today carries far more than the protocol. It carries files, manifests, feeds, encryption, access control and stamping, and serves all of it through a large REST API. All of that needs a node only to read and write chunks.
+
+A small chunk contract lets that functionality live outside the node: in another repository, a browser, a wasm module or an app. The node's surface shrinks, the layers above it can be released on their own schedule, and callers can own their stamps and keys. Today stamping with the node's key ties every upload to the node's identity.
 
 ## Specification
 
@@ -36,7 +38,6 @@ service Chunk {
   rpc UploadChunk(UploadChunkRequest)     returns (UploadChunkResponse);
 }
 
-enum Cache { CACHE_DEFAULT = 0; CACHE_DISABLE = 1; CACHE_ENABLE = 2; }
 enum Code {
   CODE_UNSPECIFIED = 0; CODE_NOT_FOUND = 1; CODE_UNAVAILABLE = 2;
   CODE_INVALID = 3; CODE_BUSY = 4; CODE_INTERNAL = 5;
@@ -44,7 +45,7 @@ enum Code {
 
 message ChunkError { bytes address = 1; string message = 2; Code code = 3; }
 
-message RetrieveChunkRequest  { bytes address = 1; Cache cache = 2; }
+message RetrieveChunkRequest  { bytes address = 1; bool no_cache = 2; }
 message RetrievedChunk        { bytes address = 1; bytes data = 2; }
 message RetrieveChunkResponse { oneof result { RetrievedChunk chunk = 1; ChunkError error = 2; } }
 
@@ -57,16 +58,19 @@ message UploadChunkResponse { oneof result { UploadReceipt receipt = 1; ChunkErr
 - CAC: `span ‖ payload`.
 - SOC: `id ‖ signature ‖ span ‖ payload`.
 
+**Address.** 32 bytes, not all zero; otherwise the operation is `INVALID`.
+
 **RetrieveChunk.**
 - The node looks locally, then on the network.
 - It returns only data that verifies against the address.
-- `cache` is a hint whether a fetched chunk is kept locally.
+- With `no_cache`, a chunk fetched from the network is not kept locally.
 
 **UploadChunk.**
 - The chunk arrives already stamped: stamps are issued by the caller, not by the node.
 - The data MUST be a valid CAC or SOC for `address`; the address decides which.
-- The node MUST check the stamp before pushing: its signature, its bucket, and a batch the node knows to be usable. A bad stamp is `INVALID`.
-- The node pushes the chunk and replies once a storer has taken custody. The receipt's `storer` is the overlay recovered from the receipt signature. If the node is itself the storer, the receipt carries only the address.
+- The node MUST check the stamp before pushing: its signature, its bucket, and a batch the node knows to be usable. A bad stamp or an unusable batch is `INVALID`.
+- The upload succeeds only once a storer within its storage radius has taken custody. A receipt from outside that radius is not success: the upload fails.
+- The receipt's `storer` is the overlay recovered from the receipt signature. If the node is itself the storer, it signs the receipt with its own key, in the same form.
 
 **Errors.** A failed operation returns a `ChunkError` carrying the address it concerns:
 
@@ -74,11 +78,11 @@ message UploadChunkResponse { oneof result { UploadReceipt receipt = 1; ChunkErr
 |---|---|---|
 | `NOT_FOUND` | responsible peers were asked; none had the chunk | may retry later |
 | `UNAVAILABLE` | no usable peer, or postage not yet synced | may retry later |
-| `INVALID` | bad address, data or stamp | must not retry unchanged |
+| `INVALID` | bad address, data or stamp, or an unusable batch | must not retry unchanged |
 | `BUSY` | the node is over capacity | retry with back-off |
-| `INTERNAL` | anything else | may retry |
+| `INTERNAL` | anything else, including timeouts | may retry |
 
-A retrieval that times out is `UNAVAILABLE`. `CODE_UNSPECIFIED` is treated as `INTERNAL`.
+`CODE_UNSPECIFIED` is treated as `INTERNAL`.
 
 **Bulk forms.** A binding MAY carry many operations at once (streams, batches). If it does, every item keeps the semantics above:
 - replies are keyed by address and may arrive in any order;
@@ -86,33 +90,38 @@ A retrieval that times out is `UNAVAILABLE`. `CODE_UNSPECIFIED` is treated as `I
 
 ## Rationale
 
-- **Shape.** Messages and field numbers follow vertex's chunk service (`vertex.swarm.chunk.v1`), the only chunk RPC with an independent client today (dipper). vertex conforms by renaming its package. The additions are only error codes and a cache hint.
-- **Only what bee needs.** vertex's `HasChunk`, its `chunk_type` field, and the `stamp` and `served_by` fields on retrieval are left out. No bee route needs them, and the address already tells a CAC from a SOC. Methods and fields can be added later without breaking anything, while removing them cannot.
-- **Stamp checked at the entry.** In bee only the storer checks a stamp; forwarding nodes don't. Without a check at the entry, a chunk with a bad stamp travels the whole route, costs the node forwarding fees, and comes back as a vague error instead of `INVALID`.
+- **Shape.** The messages follow vertex's chunk service, minus its `HasChunk` method, its chunk type, and the stamp and serving-peer fields on retrieval.
+- **Only what is needed.** Nothing needs those through this contract yet; the address already tells a CAC from a SOC. Methods and fields can be added later without breaking anything, while removing them cannot. bee's `HEAD /chunks` needs a local existence check (see Open Questions).
 - **No transport here.** Which transports fit which workloads (memory, throughput, language support) is being measured. Different uses may need different bindings: a large local upload is not a browser read. The contract stays the same across them.
-- **No stamping in the node.** Stamping with node-owned keys ties the uploader's identity to the node's overlay and address, and a "stamp this for me" call would only move today's coupling into the contract. Stamp issuance belongs with the caller.
-- **Status codes.** `NOT_FOUND` and `UNAVAILABLE` follow bee's current meaning. vertex uses them the other way round today.
+- **No stamping in the node.** A "stamp this for me" call would only move today's coupling into the contract. Stamp issuance belongs with the caller.
+- **Stamp checked on entry.** In bee, storers check stamps and forwarding nodes don't. Checking on entry gives the caller an immediate `INVALID` instead of a failed push after the chunk has crossed the network. bee already does this for pre-signed stamps on `/chunks/stream`; `POST /chunks` checks only the signature today, so the bucket check is new there.
+- **Receipts.** A receipt from outside the storage radius already counts as failure in bee's pusher; the contract says so. Signing a receipt with the node's own key when it stores the chunk keeps every success verifiable in the same way.
+- **Status codes.** `NOT_FOUND` and `UNAVAILABLE` follow bee's current meaning.
 
 ## Backwards Compatibility
 
-- **bee:** its HTTP API is unchanged; this contract is additional.
-- **vertex:** renames its package (`vertex.swarm.chunk.v1` → `swarm.chunk.v1`).
+bee's HTTP API is unchanged; this contract is additional.
 
 ## Test Cases
 
-1. A CAC and a SOC, validly stamped, upload with a receipt and retrieve unchanged.
-2. A wrong address or a bad stamp is `INVALID`, and nothing is pushed.
+1. A CAC and a SOC, validly stamped, upload with a receipt (also when the node itself is the storer) and retrieve unchanged.
+2. A wrong address, an all-zero address, a bad stamp, or an expired batch is `INVALID`, and nothing is pushed.
+3. An upload that only gets a receipt from outside the storage radius fails.
 
 ## Implementation
 
-- **bee:** `/chunks/stream` (`bee-chunk-stream-v1`) already implements both operations over WebSocket, minus the receipt.
-- **vertex:** its chunk service (`vertex.swarm.chunk.v1`) implements both over gRPC.
+- **bee:** `/chunks/stream` already implements both operations over WebSocket, without receipts. Returning receipts needs changes in bee:
+  - the pusher discards the receipt;
+  - pushsync's `Receipt` type has no storage radius;
+  - a direct upload whose batch has expired is currently reported as a success.
+- **vertex:** has a similar chunk service over gRPC.
 
 ## Open Questions
 
-1. **Bulk forms:** part of the contract, or left entirely to bindings?
-2. **Status codes:** does vertex accept bee's meaning of `NOT_FOUND` / `UNAVAILABLE`?
-3. **Tagged uploads:** `POST /chunks` with `Swarm-Tag` is a deferred upload in bee today. Add a deferred mode to this contract later, or keep forwarding those uploads to bee?
+1. **Stamp check on entry:** the group still has to confirm the MUST above.
+2. **`HEAD /chunks`:** add a local existence check to this contract later, or keep that route served inside bee?
+3. **Node-stamped uploads:** `POST /chunks` with `Swarm-Postage-Batch-Id` is stamped by bee today. Where does stamping happen when `/chunks` is ported?
+4. **Tagged uploads:** `POST /chunks` with `Swarm-Tag` is a deferred upload in bee today. Add a deferred mode to this contract later, or keep forwarding those uploads to bee?
 
 ## Copyright
 
