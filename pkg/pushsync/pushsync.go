@@ -51,7 +51,6 @@ const (
 	preemptiveInterval = 5 * time.Second  // P90 request time to live
 	skiplistDur        = 5 * time.Minute
 	overDraftRefresh   = time.Millisecond * 600
-	deeperReceiptWait  = time.Second // longest time a forwarder holds back a shallow receipt
 )
 
 const (
@@ -386,13 +385,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 		shallowReceiptResult *pb.Receipt
 		shallowReceiptPO     uint8
 		op                   *originPush // first hops of an origin
-
-		// the receipt that a forwarder holds back
-		deepestReceipt       *pb.Receipt
-		deepestReceiptPO     uint8 // PO of its storer
-		deeperReceiptTimeout <-chan time.Time
-		heldSince            time.Time
-		heldResult           string
+		held                 heldReceipt // receipt that a forwarder holds back
 	)
 
 	if origin {
@@ -447,13 +440,13 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			if sentErrorsLeft > 0 {
 				retry()
 			}
-		case <-deeperReceiptTimeout:
+		case <-held.timeout:
 			// no deeper receipt came in time
-			ps.metrics.HeldReceiptTime.WithLabelValues(heldTimeout).Observe(time.Since(heldSince).Seconds())
-			return deepestReceipt, nil
+			held.result = heldTimeout
+			return ps.passOn(&held), nil
 		case <-retryC:
 			// A forwarder that holds a receipt back starts no further push.
-			if sentErrorsLeft <= 0 || deepestReceipt != nil {
+			if sentErrorsLeft <= 0 || held.receipt != nil {
 				continue
 			}
 
@@ -580,32 +573,20 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 				if result.err == nil {
 					peerPO := swarm.Proximity(result.peer.Bytes(), ch.Address().Bytes())
 					// nothing deeper is in flight: the signer is not needed
-					if deepestReceipt == nil && !deeperInflight(peerPO) {
+					if held.receipt == nil && !deeperInflight(peerPO) {
 						return result.receipt, nil
 					}
 					// a signer that cannot be recovered counts as PO 0
 					_, storerPO, _ := ps.receiptStorer(result.receipt)
-					switch {
-					case deepestReceipt == nil:
-						deepestReceipt, deepestReceiptPO = result.receipt, storerPO
-					case storerPO > deepestReceiptPO:
-						deepestReceipt, deepestReceiptPO = result.receipt, storerPO
-						heldResult = heldDeeper
-					}
+					held.add(result.receipt, storerPO)
 				}
 				// the error of another push starts no retry, it can only end the wait
-				if deepestReceipt != nil {
-					if deepestReceiptPO >= rad || !deeperInflight(deepestReceiptPO) {
-						// set when the receipt was held back
-						if deeperReceiptTimeout != nil {
-							ps.metrics.HeldReceiptTime.WithLabelValues(heldResult).Observe(time.Since(heldSince).Seconds())
-						}
-						return deepestReceipt, nil
+				if held.receipt != nil {
+					// not shallow, or no push in flight can bring a deeper one
+					if held.po >= rad || !deeperInflight(held.po) {
+						return ps.passOn(&held), nil
 					}
-					if deeperReceiptTimeout == nil {
-						deeperReceiptTimeout = time.After(deeperReceiptWait)
-						heldSince, heldResult = time.Now(), heldSame
-					}
+					held.hold()
 					continue
 				}
 			}
