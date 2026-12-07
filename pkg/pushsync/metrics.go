@@ -58,8 +58,8 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 			Help:      "Histogram for time a forwarder held back a receipt of a storer below its radius while a push to a deeper peer was in flight, by result (deeper, same, timeout).",
 		}, []string{"result"},
 	)
-	// Every result is exported from the start: a rate over a series that
-	// first appears with an observation does not count that observation.
+	// every result is exported from the start, so that a rate counts its
+	// first observation
 	for _, result := range []string{heldDeeper, heldSame, heldTimeout} {
 		heldReceiptTime.WithLabelValues(result)
 	}

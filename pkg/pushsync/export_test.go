@@ -47,15 +47,11 @@ func counterValue(c prometheus.Counter) float64 {
 }
 
 // HeldReceipts returns the number of receipts that the node held back as a
-// forwarder with the given result, and the sum of the seconds it held them.
-func (ps *PushSync) HeldReceipts(result string) (uint64, float64) {
-	o, err := ps.metrics.HeldReceiptTime.GetMetricWithLabelValues(result)
-	if err != nil {
-		return 0, -1
-	}
+// forwarder with the given result.
+func (ps *PushSync) HeldReceipts(result string) uint64 {
 	var m dto.Metric
-	if err := o.(prometheus.Histogram).Write(&m); err != nil {
-		return 0, -1
+	if err := ps.metrics.HeldReceiptTime.WithLabelValues(result).(prometheus.Histogram).Write(&m); err != nil {
+		return 0
 	}
-	return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
+	return m.GetHistogram().GetSampleCount()
 }
