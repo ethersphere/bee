@@ -333,6 +333,12 @@ func TestChunkBidirectionalStream_PerRequestErrors(t *testing.T) {
 			errText: "invalid chunk address length",
 		},
 		{
+			name:    "get of the all-zero address",
+			req:     getRequest(make([]byte, swarm.HashSize), pb.CacheOption_CACHE_DEFAULT),
+			status:  pb.Status_STATUS_BAD_REQUEST,
+			errText: "chunk address must not be all zeros",
+		},
+		{
 			name:    "put with a short address",
 			req:     putRequest([]byte("too-short"), validChunk.Data(), nil, nil),
 			status:  pb.Status_STATUS_BAD_REQUEST,
