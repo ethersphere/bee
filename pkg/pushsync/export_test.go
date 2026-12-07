@@ -18,6 +18,8 @@ var (
 	StreamName      = streamName
 )
 
+const DeeperReceiptWait = deeperReceiptWait
+
 // CheckReceipt exposes the unexported receipt verification (signature recovery,
 // overlay derivation, proximity and shallow-receipt logic) for fuzzing.
 func (ps *PushSync) CheckReceipt(receipt *pb.Receipt) error {
@@ -42,4 +44,18 @@ func counterValue(c prometheus.Counter) float64 {
 		return -1
 	}
 	return m.GetCounter().GetValue()
+}
+
+// HeldReceipts returns the number of receipts that the node held back as a
+// forwarder with the given result, and the sum of the seconds it held them.
+func (ps *PushSync) HeldReceipts(result string) (uint64, float64) {
+	o, err := ps.metrics.HeldReceiptTime.GetMetricWithLabelValues(result)
+	if err != nil {
+		return 0, -1
+	}
+	var m dto.Metric
+	if err := o.(prometheus.Histogram).Write(&m); err != nil {
+		return 0, -1
+	}
+	return m.GetHistogram().GetSampleCount(), m.GetHistogram().GetSampleSum()
 }

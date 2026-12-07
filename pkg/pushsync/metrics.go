@@ -11,6 +11,13 @@ import (
 
 const statusLabel = "status"
 
+// Results of the time a forwarder held a receipt back.
+const (
+	heldDeeper  = "deeper"  // the receipt of a deeper storer was passed on
+	heldSame    = "same"    // no deeper receipt came, the held one was passed on
+	heldTimeout = "timeout" // deeperReceiptWait ended
+)
+
 type metrics struct {
 	TotalSent               prometheus.Counter
 	TotalReceived           prometheus.Counter
@@ -26,6 +33,7 @@ type metrics struct {
 	Storer                  prometheus.Counter
 	TotalHandlerTime        *prometheus.HistogramVec
 	PushToPeerTime          *prometheus.HistogramVec
+	HeldReceiptTime         *prometheus.HistogramVec
 	ReceiptDepth            *prometheus.CounterVec
 	ShallowReceiptDepth     *prometheus.CounterVec
 	ShallowReceipt          prometheus.Counter
@@ -41,6 +49,20 @@ type metrics struct {
 // the number of records of the first-hop memory.
 func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 	subsystem := "pushsync"
+
+	heldReceiptTime := prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Namespace: m.Namespace,
+			Subsystem: subsystem,
+			Name:      "held_receipt_time",
+			Help:      "Histogram for time a forwarder held back a receipt of a storer below its radius while a push to a deeper peer was in flight, by result (deeper, same, timeout).",
+		}, []string{"result"},
+	)
+	// Every result is exported from the start: a rate over a series that
+	// first appears with an observation does not count that observation.
+	for _, result := range []string{heldDeeper, heldSame, heldTimeout} {
+		heldReceiptTime.WithLabelValues(result)
+	}
 
 	return metrics{
 		TotalSent: prometheus.NewCounter(prometheus.CounterOpts{
@@ -131,6 +153,7 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 				Help:      "Histogram for time taken to push a chunk to a peer.",
 			}, []string{statusLabel},
 		),
+		HeldReceiptTime: heldReceiptTime,
 		ShallowReceiptDepth: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: m.Namespace,

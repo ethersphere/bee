@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -50,6 +51,11 @@ const (
 	preemptiveInterval = 5 * time.Second  // P90 request time to live
 	skiplistDur        = 5 * time.Minute
 	overDraftRefresh   = time.Millisecond * 600
+	// deeperReceiptWait is the longest time a forwarder holds a receipt back
+	// while a push in flight can still bring a deeper one. It is well below
+	// preemptiveInterval, so that the wait alone does not make an origin
+	// push through another first hop.
+	deeperReceiptWait = time.Second
 )
 
 const (
@@ -379,11 +385,16 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 	var (
 		sentErrorsLeft       = 1
 		preemptiveTicker     <-chan time.Time
-		inflight             int
+		inflight             []swarm.Address // peers with a push in flight
 		parallelForwards     = maxMultiplexForwards
 		shallowReceiptResult *pb.Receipt
 		shallowReceiptPO     uint8
-		op                   *originPush // first hops of an origin
+		op                   *originPush      // first hops of an origin
+		deepestReceipt       *pb.Receipt      // receipt that a forwarder holds back
+		deepestReceiptPO     uint8            // PO of the storer of that receipt
+		deeperReceiptTimeout <-chan time.Time // end of the time it is held back
+		heldSince            time.Time        // start of that time
+		heldResult           string           // how that time ends, for the metric
 	)
 
 	if origin {
@@ -419,10 +430,18 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 	skip := skippeers.NewList(0)
 	defer skip.Close()
 
+	// deeperInflight reports whether a push is in flight to a peer whose PO to
+	// the chunk is higher than po.
+	deeperInflight := func(po uint8) bool {
+		return slices.ContainsFunc(inflight, func(p swarm.Address) bool {
+			return swarm.Proximity(p.Bytes(), ch.Address().Bytes()) > po
+		})
+	}
+
 	// An origin whose budget is spent still waits for the pushes in flight:
 	// they run on their own timeout and are paid for when their receipt
 	// arrives, so dropping their result would waste a valid receipt.
-	for sentErrorsLeft > 0 || (origin && inflight > 0) {
+	for sentErrorsLeft > 0 || (origin && len(inflight) > 0) {
 		select {
 		case <-ctx.Done():
 			return nil, ErrNoPush
@@ -430,8 +449,13 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			if sentErrorsLeft > 0 {
 				retry()
 			}
+		case <-deeperReceiptTimeout:
+			// no deeper receipt came in time
+			ps.metrics.HeldReceiptTime.WithLabelValues(heldTimeout).Observe(time.Since(heldSince).Seconds())
+			return deepestReceipt, nil
 		case <-retryC:
-			if sentErrorsLeft <= 0 {
+			// A forwarder that holds a receipt back starts no further push.
+			if sentErrorsLeft <= 0 || deepestReceipt != nil {
 				continue
 			}
 
@@ -476,7 +500,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			}
 
 			if errors.Is(err, topology.ErrNotFound) {
-				if inflight == 0 {
+				if len(inflight) == 0 {
 					if ps.fullNode {
 						// prefer a shallow peer over self-store when one exists
 						if shallowReceiptResult != nil {
@@ -506,7 +530,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			}
 
 			if err != nil {
-				if inflight == 0 {
+				if len(inflight) == 0 {
 					return nil, err
 				}
 				// inflight request in progress, wait for it's result
@@ -532,14 +556,14 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 			skip.Forever(idAddress, peer)
 
 			ps.metrics.TotalSendAttempts.Inc()
-			inflight++
+			inflight = append(inflight, peer)
 
 			safe.Go(ps.logger, "pushsync-push", func() {
 				ps.push(ctx, resultChan, peer, ch, action)
 			})
 
 		case result := <-resultChan:
-			inflight--
+			inflight = swarm.RemoveAddress(inflight, result.peer)
 
 			ps.measurePushPeer(result.pushTime, result.err)
 
@@ -550,12 +574,57 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 				}
 			}
 
-			if result.err == nil {
-
-				if !origin { // forwarder nodes do not need to check the receipt
-					return result.receipt, nil
+			// A forwarder does not reject a receipt: the origin checks it
+			// with its own radius. After parallel pushes the first receipt
+			// can come from a storer outside the neighborhood of the chunk
+			// while the push to a peer inside it is in flight. So a forwarder
+			// holds back a receipt whose storer is below its own radius, for
+			// at most deeperReceiptWait, while a push to a peer with a higher
+			// PO than that storer is in flight. Such a peer answers with the
+			// receipt of a storer at least as close to the chunk as the peer
+			// itself. A receipt whose storer is not below the radius of the
+			// forwarder is passed on at once.
+			if !origin {
+				if result.err == nil {
+					// No push in flight can bring a deeper receipt than the
+					// peer that answered: its receipt is passed on without
+					// the recovery of the signer.
+					peerPO := swarm.Proximity(result.peer.Bytes(), ch.Address().Bytes())
+					if deepestReceipt == nil && !deeperInflight(peerPO) {
+						return result.receipt, nil
+					}
+					// The storer can be deeper than the peer that passed its
+					// receipt back. A signer that cannot be recovered gives
+					// PO 0, so that any other receipt replaces this one.
+					_, storerPO, _ := ps.receiptStorer(result.receipt)
+					switch {
+					case deepestReceipt == nil:
+						deepestReceipt, deepestReceiptPO = result.receipt, storerPO
+					case storerPO > deepestReceiptPO:
+						// it replaces the receipt that is held back
+						deepestReceipt, deepestReceiptPO = result.receipt, storerPO
+						heldResult = heldDeeper
+					}
 				}
+				// While a receipt is held back, the error of another push
+				// starts no retry: it can only end the wait.
+				if deepestReceipt != nil {
+					if deepestReceiptPO >= rad || !deeperInflight(deepestReceiptPO) {
+						// the timeout is set when a receipt is held back
+						if deeperReceiptTimeout != nil {
+							ps.metrics.HeldReceiptTime.WithLabelValues(heldResult).Observe(time.Since(heldSince).Seconds())
+						}
+						return deepestReceipt, nil
+					}
+					if deeperReceiptTimeout == nil {
+						deeperReceiptTimeout = time.After(deeperReceiptWait)
+						heldSince, heldResult = time.Now(), heldSame
+					}
+					continue
+				}
+			}
 
+			if result.err == nil {
 				// Cache the best (highest-PO) shallow receipt and exhaust the
 				// budget; surface ErrShallowReceipt only when nothing better lands.
 				switch po, err := ps.checkReceipt(result.receipt, result.peer, rad); {
@@ -667,17 +736,10 @@ func (ps *PushSync) push(parentCtx context.Context, resultChan chan<- receiptRes
 func (ps *PushSync) checkReceipt(receipt *pb.Receipt, firstHop swarm.Address, r uint8) (uint8, error) {
 	addr := swarm.NewAddress(receipt.Address)
 
-	publicKey, err := crypto.Recover(receipt.Signature, addr.Bytes())
+	peer, po, err := ps.receiptStorer(receipt)
 	if err != nil {
-		return 0, fmt.Errorf("pushsync: receipt recover: %w", err)
+		return 0, err
 	}
-
-	peer, err := crypto.NewOverlayAddress(*publicKey, ps.networkID, receipt.Nonce)
-	if err != nil {
-		return 0, fmt.Errorf("pushsync: receipt storer address: %w", err)
-	}
-
-	po := swarm.Proximity(addr.Bytes(), peer.Bytes())
 
 	if po < r || uint32(po) < receipt.StorageRadius {
 		ps.metrics.ShallowReceiptDepth.WithLabelValues(strconv.Itoa(int(po))).Inc()
@@ -690,6 +752,22 @@ func (ps *PushSync) checkReceipt(receipt *pb.Receipt, firstHop swarm.Address, r 
 	ps.logger.Debug("chunk pushed", "chunk_address", addr, "peer_address", peer, "proximity_order", po, "first_hop", firstHop)
 
 	return po, nil
+}
+
+// receiptStorer returns the overlay of the node that signed the receipt and
+// its PO to the chunk. The PO is zero when the signer cannot be recovered.
+func (ps *PushSync) receiptStorer(receipt *pb.Receipt) (swarm.Address, uint8, error) {
+	publicKey, err := crypto.Recover(receipt.Signature, receipt.Address)
+	if err != nil {
+		return swarm.ZeroAddress, 0, fmt.Errorf("pushsync: receipt recover: %w", err)
+	}
+
+	peer, err := crypto.NewOverlayAddress(*publicKey, ps.networkID, receipt.Nonce)
+	if err != nil {
+		return swarm.ZeroAddress, 0, fmt.Errorf("pushsync: receipt storer address: %w", err)
+	}
+
+	return peer, swarm.Proximity(receipt.Address, peer.Bytes()), nil
 }
 
 func (ps *PushSync) pushChunkToPeer(ctx context.Context, peer swarm.Address, ch swarm.Chunk) (receipt *pb.Receipt, err error) {
