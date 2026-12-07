@@ -44,7 +44,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/postage/postagecontract"
 	"github.com/ethersphere/bee/v2/pkg/pss"
-	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/resolver"
 	"github.com/ethersphere/bee/v2/pkg/resolver/client/ens"
 	"github.com/ethersphere/bee/v2/pkg/resolver/multiresolver"
@@ -1128,15 +1127,6 @@ func CalculateNumberOfChunks(contentLength int64, isEncrypted bool) int64 {
 	}
 
 	return int64(totalChunks) + 1
-}
-
-// uploadDoneError returns the response for an error of putter.Done: a chunk
-// that could not be synced is reported as such, any other error as fallback.
-func uploadDoneError(err error, fallback any) any {
-	if errors.Is(err, pusher.ErrCouldNotSync) {
-		return errCouldNotSync
-	}
-	return fallback
 }
 
 // defaultUploadMethod returns true for deferred when the deferred header is not present.
