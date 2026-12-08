@@ -245,15 +245,12 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 	}
 	chunk.WithStamp(stamp)
 
-	if cac.Valid(chunk) {
-		safe.Go(ps.logger, "pushsync-unwrap-chunk", func() {
-			ps.unwrap(chunk)
-		})
-	} else if sch, err := soc.FromChunkValidate(chunk); err == nil {
-		ps.logger.Debug("handle gsoc", "peer_address", p.Address, "chunk_address", chunkAddress, "wrapped_chunk_address", sch.WrappedChunk().Address())
-		ps.gsocHandler(sch)
-	} else {
-		return swarm.ErrInvalidChunk
+	var sch *soc.SOC
+	if !cac.Valid(chunk) {
+		sch, err = soc.FromChunkValidate(chunk)
+		if err != nil {
+			return swarm.ErrInvalidChunk
+		}
 	}
 
 	price := ps.pricer.Price(chunkAddress)
@@ -274,6 +271,15 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 		err = ps.store.ReservePutter().Put(ctx, chunkToPut)
 		if err != nil {
 			return fmt.Errorf("reserve put: %w", err)
+		}
+
+		if sch != nil {
+			ps.logger.Debug("handle gsoc", "peer_address", p.Address, "chunk_address", chunkAddress, "wrapped_chunk_address", sch.WrappedChunk().Address())
+			ps.gsocHandler(sch)
+		} else {
+			safe.Go(ps.logger, "pushsync-unwrap-chunk", func() {
+				ps.unwrap(chunkToPut)
+			})
 		}
 
 		signature, err := ps.signer.Sign(chunkToPut.Address().Bytes())
@@ -343,13 +349,6 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Receipt, error) {
 	ps.metrics.TotalOutgoing.Inc()
 	r, err := ps.pushToClosest(ctx, ch, true)
-	// The origin keeps the chunk itself, so no handler of another node
-	// unwraps it for the subscribers of this node.
-	if errors.Is(err, topology.ErrWantSelf) && cac.Valid(ch) {
-		safe.Go(ps.logger, "pushsync-unwrap-ch", func() {
-			ps.unwrap(ch)
-		})
-	}
 	if errors.Is(err, ErrShallowReceipt) {
 		return &Receipt{
 			Address:   swarm.NewAddress(r.Address),

@@ -138,6 +138,7 @@ var (
 	errInvalidContentType               = errors.New("invalid content-type")
 	errDirectoryStore                   = errors.New("could not store directory")
 	errFileStore                        = errors.New("could not store file")
+	errCouldNotSync                     = errors.New("could not sync chunk")
 	errInvalidPostageBatch              = errors.New("invalid postage batch id")
 	errBatchUnusable                    = errors.New("batch not usable")
 	errOperationSupportedOnlyInFullMode = errors.New("operation is supported only in full mode")

@@ -55,6 +55,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/ActGranteesOperationResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
 
@@ -122,6 +124,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/ActGranteesOperationResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
 
@@ -159,6 +163,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/400"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -327,6 +333,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/400"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -441,6 +449,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/400"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -781,7 +791,8 @@ paths:
             application/json:
               schema:
                 $ref: "SwarmCommon.yaml#/components/schemas/NewTagResponse"
-
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -830,6 +841,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/204"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -861,6 +874,8 @@ paths:
             application/json:
               schema:
                 $ref: "SwarmCommon.yaml#/components/schemas/Response"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -897,6 +912,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/Response"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -916,6 +933,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/Response"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1023,6 +1042,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/400"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1257,6 +1278,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/401"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -1349,6 +1372,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/401"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1471,6 +1496,8 @@ paths:
           description: OK
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -1748,6 +1775,8 @@ paths:
           $ref: "SwarmCommon.yaml#/components/responses/400"
         "402":
           $ref: "SwarmCommon.yaml#/components/responses/402"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1775,6 +1804,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/Address"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1911,6 +1942,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/Response"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -1937,6 +1970,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/RttMs"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -2051,6 +2086,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/HealthStatus"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -2102,6 +2139,8 @@ paths:
             application/json:
               schema:
                 $ref: "SwarmCommon.yaml#/components/schemas/TransactionResponse"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "429":
@@ -2179,6 +2218,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/TransactionResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -2207,6 +2248,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/TransactionResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -2276,6 +2319,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/TransactionResendResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "409":
@@ -2306,6 +2351,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/TransactionResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "409":
@@ -2383,6 +2430,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/Response"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "404":
           $ref: "SwarmCommon.yaml#/components/responses/404"
         "500":
@@ -2459,6 +2508,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/BatchIDResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "429":
           $ref: "SwarmCommon.yaml#/components/responses/429"
         "500":
@@ -2500,6 +2551,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/BatchIDResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "429":
           $ref: "SwarmCommon.yaml#/components/responses/429"
         "402":
@@ -2543,6 +2596,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/BatchIDResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "429":
           $ref: "SwarmCommon.yaml#/components/responses/429"
         "500":
@@ -2693,6 +2748,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/RedistributionEnableResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -2746,6 +2803,8 @@ paths:
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
           description: Amount greater than balance or coin is other than BZZ/xDAI
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         default:
@@ -2786,6 +2845,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/StakeTransactionResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         "504":
@@ -2822,6 +2883,8 @@ paths:
             application/json:
               schema:
                 $ref: "SwarmCommon.yaml#/components/schemas/StakeDepositErrorResponse"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         "504":
@@ -2864,6 +2927,8 @@ paths:
                 $ref: "SwarmCommon.yaml#/components/schemas/StakeTransactionResponse"
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         "500":
           $ref: "SwarmCommon.yaml#/components/responses/500"
         "504":
@@ -2936,6 +3001,8 @@ paths:
           description: The verbosity was changed successfully.
         "400":
           $ref: "SwarmCommon.yaml#/components/responses/400"
+        "403":
+          $ref: "SwarmCommon.yaml#/components/responses/403"
         default:
           description: Default response
 

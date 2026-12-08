@@ -375,6 +375,9 @@ func (cs *chunkStream) handleGet(streamCtx context.Context, req *pb.GetRequest) 
 	}
 
 	addr := swarm.NewAddress(req.Address)
+	if addr.IsEmpty() {
+		return cs.send(getResponse(req.Address, pb.Status_STATUS_BAD_REQUEST, nil, "chunk address must not be all zeros"))
+	}
 	cache := cs.defaultCache
 	switch req.Cache {
 	case pb.CacheOption_CACHE_ENABLE:
