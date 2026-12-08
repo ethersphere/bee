@@ -533,7 +533,7 @@ func stampErrorReply(err error) (pb.Status, string) {
 	case errors.Is(err, postage.ErrNotFound) || errors.Is(err, storage.ErrNotFound):
 		return pb.Status_STATUS_BAD_REQUEST, "batch with id not found"
 	case errors.Is(err, postage.ErrBucketFull):
-		return pb.Status_STATUS_ERROR, "batch is overissued"
+		return pb.Status_STATUS_ERROR, msgBatchOverissued
 	default:
 		return pb.Status_STATUS_ERROR, "failed to stamp chunk"
 	}

@@ -171,7 +171,7 @@ func (s *Service) chunkUploadHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Error(nil, "chunk upload: write chunk failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(ow, "batch is overissued")
+			jsonhttp.PaymentRequired(ow, msgBatchOverissued)
 		case errors.Is(err, postage.ErrInvalidBatchSignature):
 			jsonhttp.BadRequest(ow, "stamp signature is invalid")
 		default:

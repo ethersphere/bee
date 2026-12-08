@@ -87,7 +87,7 @@ func (s *Service) dirUploadHandler(
 		logger.Error(nil, "store dir failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		case errors.Is(err, errEmptyDir):
 			jsonhttp.BadRequest(w, errEmptyDir)
 		case errors.Is(err, tar.ErrHeader):
@@ -113,6 +113,8 @@ func (s *Service) dirUploadHandler(
 				jsonhttp.BadRequest(w, "invalid public key")
 			case errors.Is(err, accesscontrol.ErrUnexpectedType):
 				jsonhttp.BadRequest(w, "failed to create history")
+			case errors.Is(err, postage.ErrBucketFull):
+				jsonhttp.PaymentRequired(w, msgBatchOverissued)
 			default:
 				jsonhttp.InternalServerError(w, errActUpload)
 			}
