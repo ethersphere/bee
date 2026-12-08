@@ -21,10 +21,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	bee "github.com/ethersphere/bee/v2"
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
@@ -33,6 +35,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/api"
 	"github.com/ethersphere/bee/v2/pkg/bps"
 	"github.com/ethersphere/bee/v2/pkg/config"
+	"github.com/ethersphere/bee/v2/pkg/contractversion"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/feeds/factory"
 	"github.com/ethersphere/bee/v2/pkg/gsoc"
@@ -1319,15 +1322,34 @@ func NewBee(
 		}
 	}()
 
-	stakingContractAddress := chainCfg.StakingAddress
-	if o.StakingContractAddress != "" {
-		if !common.IsHexAddress(o.StakingContractAddress) {
-			return nil, errors.New("malformed staking contract address")
-		}
-		stakingContractAddress = common.HexToAddress(o.StakingContractAddress)
+	stakingVersions, err := applyAddressOverride(chainCfg.StakingVersions, o.StakingContractAddress, "staking contract")
+	if err != nil {
+		return nil, err
 	}
-
-	stakingContract := staking.New(overlayEthAddress, stakingContractAddress, abiutil.MustParseABI(chainCfg.StakingABI), bzzTokenAddress, transactionService, common.BytesToHash(nonce), contractGasLimit, uint8(o.ReserveCapacityDoubling))
+	if err := config.ValidateContractVersions(stakingVersions); err != nil {
+		return nil, fmt.Errorf("staking contract versions: %w", err)
+	}
+	stakingImpls := make([]contractversion.Version[staking.Contract], 0, len(stakingVersions))
+	for i, v := range stakingVersions {
+		vABI, err := abi.JSON(strings.NewReader(v.ABI))
+		if err != nil {
+			return nil, fmt.Errorf("staking contract version %d abi: %w", i, err)
+		}
+		stakingImpls = append(stakingImpls, contractversion.Version[staking.Contract]{
+			FromBlock: fromBlock(v.FromRound),
+			Impl:      staking.New(overlayEthAddress, v.Address, vABI, bzzTokenAddress, transactionService, common.BytesToHash(nonce), contractGasLimit, uint8(o.ReserveCapacityDoubling)),
+		})
+	}
+	var stakingContract staking.Contract
+	if len(stakingImpls) == 1 {
+		stakingContract = stakingImpls[0].Impl
+	} else {
+		stakingSwitch, err := contractversion.New(logger, "staking", chainBackend, stakingImpls)
+		if err != nil {
+			return nil, fmt.Errorf("staking contract versions: %w", err)
+		}
+		stakingContract = staking.NewVersioned(stakingSwitch)
+	}
 
 	if chainEnabled {
 
@@ -1411,15 +1433,34 @@ func NewBee(
 
 		if o.EnableStorageIncentives {
 
-			redistributionContractAddress := chainCfg.RedistributionAddress
-			if o.RedistributionContractAddress != "" {
-				if !common.IsHexAddress(o.RedistributionContractAddress) {
-					return nil, errors.New("malformed redistribution contract address")
-				}
-				redistributionContractAddress = common.HexToAddress(o.RedistributionContractAddress)
+			redistributionVersions, err := applyAddressOverride(chainCfg.RedistributionVersions, o.RedistributionContractAddress, "redistribution contract")
+			if err != nil {
+				return nil, err
 			}
-
-			redistributionContract := redistribution.New(swarmAddress, overlayEthAddress, logger, transactionService, redistributionContractAddress, abiutil.MustParseABI(chainCfg.RedistributionABI), contractGasLimit)
+			if err := config.ValidateContractVersions(redistributionVersions); err != nil {
+				return nil, fmt.Errorf("redistribution contract versions: %w", err)
+			}
+			redistributionImpls := make([]contractversion.Version[redistribution.Contract], 0, len(redistributionVersions))
+			for i, v := range redistributionVersions {
+				vABI, err := abi.JSON(strings.NewReader(v.ABI))
+				if err != nil {
+					return nil, fmt.Errorf("redistribution contract version %d abi: %w", i, err)
+				}
+				redistributionImpls = append(redistributionImpls, contractversion.Version[redistribution.Contract]{
+					FromBlock: fromBlock(v.FromRound),
+					Impl:      redistribution.New(swarmAddress, overlayEthAddress, logger, transactionService, v.Address, vABI, contractGasLimit),
+				})
+			}
+			var redistributionContract redistribution.Contract
+			if len(redistributionImpls) == 1 {
+				redistributionContract = redistributionImpls[0].Impl
+			} else {
+				redistributionSwitch, err := contractversion.New(logger, "redistribution", chainBackend, redistributionImpls)
+				if err != nil {
+					return nil, fmt.Errorf("redistribution contract versions: %w", err)
+				}
+				redistributionContract = redistribution.NewVersioned(redistributionSwitch)
+			}
 
 			isReserveSynced := func(depth uint8) bool {
 				reserveThreshold := reserveCapacity * 5 / 10
