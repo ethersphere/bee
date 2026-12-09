@@ -45,8 +45,8 @@ func FuzzCheckReceipt(f *testing.F) {
 	self := swarm.MustParseHexAddress("7000000000000000000000000000000000000000000000000000000000000000")
 
 	f.Fuzz(func(t *testing.T, address, signature, nonce []byte, storageRadius uint32) {
-		ps, _ := createPushSyncNodeWithTolerance(
-			t, self, defaultPrices, nil, nil, fuzzSigner, radius, 1,
+		ps, _ := createPushSyncNodeWithDoubling(
+			t, self, defaultPrices, nil, nil, fuzzSigner, radius, 0, maxDoubling,
 			mock.WithClosestPeerErr(topology.ErrWantSelf),
 		)
 

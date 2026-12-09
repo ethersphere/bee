@@ -119,7 +119,7 @@ func newHopNet(t *testing.T, insideAOR bool, hops int) *hopNet {
 		log.Noop, accountingmock.NewAccounting(),
 		pricermock.NewMockService(defaultPrices.price, defaultPrices.peerPrice),
 		nil, nil, stabilmock.NewSubscriber(true),
-		0,
+		0, 0,
 	)
 	t.Cleanup(func() { n.origin.Close() })
 

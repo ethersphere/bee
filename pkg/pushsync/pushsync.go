@@ -97,7 +97,8 @@ type PushSync struct {
 	validStamp              postage.ValidStampFn
 	signer                  crypto.Signer
 	fullNode                bool
-	shallowReceiptTolerance uint8 // see tolerated
+	doubling                uint8 // reserve capacity doubling of this node, see tolerated
+	maxDoubling             uint8 // highest reserve capacity doubling of a node
 	errSkip                 *skippeers.List
 	firstHops               *firsthop.Memory // receipt results of the first hops of an origin
 	stabilizer              stabilization.Subscriber
@@ -129,7 +130,8 @@ func New(
 	signer crypto.Signer,
 	tracer *tracing.Tracer,
 	stabilizer stabilization.Subscriber,
-	shallowReceiptTolerance uint8,
+	doubling uint8,
+	maxDoubling uint8,
 ) *PushSync {
 	firstHops := firsthop.New(time.Now)
 	ps := &PushSync{
@@ -152,7 +154,8 @@ func New(
 		errSkip:                 skippeers.NewList(time.Minute),
 		firstHops:               firstHops,
 		stabilizer:              stabilizer,
-		shallowReceiptTolerance: shallowReceiptTolerance,
+		doubling:                doubling,
+		maxDoubling:             maxDoubling,
 		overDraftRefreshLimiter: rate.NewLimiter(rate.Every(time.Second), 1),
 	}
 
@@ -712,11 +715,13 @@ func (ps *PushSync) checkReceipt(receipt *pb.Receipt, firstHop swarm.Address, r 
 	return po, nil
 }
 
-// tolerated reports whether the storer has the chunk inside its own radius,
-// at most shallowReceiptTolerance below r. This is the case for a storer with
-// reserve capacity doubling, whose radius is lower at the same committed depth.
+// tolerated reports whether the storer that signed the receipt can be a node
+// with reserve capacity doubling. The committed depth of this node is
+// r+doubling. A storer at that depth can have a storage radius as low as
+// r+doubling-maxDoubling. po must not be less than that radius, or less than
+// the storage radius in the receipt.
 func (ps *PushSync) tolerated(receipt *pb.Receipt, po, r uint8) bool {
-	return po >= r-min(r, ps.shallowReceiptTolerance) && uint32(po) >= receipt.StorageRadius
+	return int(po)+int(ps.maxDoubling) >= int(r)+int(ps.doubling) && uint32(po) >= receipt.StorageRadius
 }
 
 func (ps *PushSync) pushChunkToPeer(ctx context.Context, peer swarm.Address, ch swarm.Chunk) (receipt *pb.Receipt, err error) {
