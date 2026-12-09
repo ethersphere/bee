@@ -16,6 +16,7 @@ var (
 	IsChainEnabled        = isChainEnabled
 	SnapshotSkipReason    = snapshotSkipReason
 	ChooseSnapshotSource  = chooseSnapshotSource
+	NewRPCService         = newRPCService
 )
 
 // NewTestBeeWithClosers builds a Bee with only the push-sync and retrieval
