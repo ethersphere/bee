@@ -1,0 +1,106 @@
+go: go version go1.26.9 linux/amd64
+kernel: 7.0.0-38-generic
+cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+governor: schedutil
+bee-rev: c3bb487a6736242940d2e8711eb1191fcfbd8122
+gomaxprocs-client: 4
+gomaxprocs-server: 4
+gogc: default
+gomemlimit: default
+goos: linux
+goarch: amd64
+pkg: github.com/ethersphere/bee-diet/rpc-bench/codec
+               │    encode    │                decode                 │
+               │    sec/op    │    sec/op     vs base                 │
+pbgo              2.627µ ± 2%    2.531µ ± 3%    -3.66% (p=0.000 n=10)
+pbgo-reuse        472.9n ± 3%   2424.0n ± 4%  +412.58% (p=0.000 n=10)
+gogo              439.0n ± 8%   1948.5n ± 4%  +343.80% (p=0.000 n=10)
+vt                385.1n ± 4%   1896.0n ± 6%  +392.40% (p=0.000 n=10)
+vt-pool           496.1n ± 4%   2203.0n ± 6%  +344.06% (p=0.000 n=10)
+vt-pool-nocopy    438.0n ± 6%    498.1n ± 4%   +13.72% (p=0.000 n=10)
+vt-unsafe         358.9n ± 8%    132.8n ± 7%   -62.98% (p=0.000 n=10)
+raw               314.4n ± 4%   1909.5n ± 2%  +507.35% (p=0.000 n=10)
+raw-alias        315.30n ± 7%    98.44n ± 5%   -68.78% (p=0.000 n=10)
+raw-unsafe       322.95n ± 6%    98.88n ± 3%   -69.38% (p=0.000 n=10)
+json              10.77µ ± 3%    45.75µ ± 4%  +324.81% (p=0.000 n=10)
+geomean           624.6n         1.098µ        +75.86%
+
+               │    encode     │                decode                 │
+               │      B/s      │     B/s       vs base                 │
+pbgo              1.455Gi ± 2%   1.510Gi ± 3%    +3.80% (p=0.000 n=10)
+pbgo-reuse        8.083Gi ± 3%   1.577Gi ± 4%   -80.49% (p=0.000 n=10)
+gogo              8.706Gi ± 9%   1.962Gi ± 4%   -77.47% (p=0.000 n=10)
+vt                9.926Gi ± 4%   2.016Gi ± 6%   -79.69% (p=0.000 n=10)
+vt-pool           7.705Gi ± 4%   1.735Gi ± 6%   -77.48% (p=0.000 n=10)
+vt-pool-nocopy    8.726Gi ± 6%   7.674Gi ± 4%   -12.06% (p=0.000 n=10)
+vt-unsafe         10.66Gi ± 9%   28.78Gi ± 7%  +170.09% (p=0.000 n=10)
+raw              12.156Gi ± 5%   2.002Gi ± 2%   -83.53% (p=0.000 n=10)
+raw-alias         12.12Gi ± 6%   38.83Gi ± 5%  +220.25% (p=0.000 n=10)
+raw-unsafe        11.84Gi ± 6%   38.65Gi ± 3%  +226.59% (p=0.000 n=10)
+json             363.40Mi ± 3%   85.55Mi ± 4%   -76.46% (p=0.000 n=10)
+geomean           6.120Gi        3.480Gi        -43.14%
+
+               │    encode    │                decode                 │
+               │  wire-B/op   │  wire-B/op    vs base                 │
+pbgo             4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+pbgo-reuse       4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+gogo             4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+vt               4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+vt-pool          4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+vt-pool-nocopy   4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+vt-unsafe        4.044Ki ± 0%   4.044Ki ± 0%       ~ (p=1.000 n=10) ¹
+raw              4.043Ki ± 0%   4.043Ki ± 0%       ~ (p=1.000 n=10) ¹
+raw-alias        4.043Ki ± 0%   4.043Ki ± 0%       ~ (p=1.000 n=10) ¹
+raw-unsafe       4.043Ki ± 0%   4.043Ki ± 0%       ~ (p=1.000 n=10) ¹
+json             5.410Ki ± 0%   5.410Ki ± 0%       ~ (p=1.000 n=10) ¹
+geomean          4.152Ki        4.152Ki       +0.00%
+¹ all samples are equal
+
+               │     encode     │                decode                │
+               │      B/op      │     B/op      vs base                │
+pbgo             4.844Ki ± 0%     4.953Ki ± 0%   +2.26% (p=0.000 n=10)
+pbgo-reuse       0.000Ki ± 0%     4.859Ki ± 0%        ? (p=0.000 n=10)
+gogo             0.000Ki ± 0%     4.859Ki ± 0%        ? (p=0.000 n=10)
+vt               0.000Ki ± 0%     4.859Ki ± 0%        ? (p=0.000 n=10)
+vt-pool          0.000Ki ± 0%     4.860Ki ± 0%        ? (p=0.000 n=10)
+vt-pool-nocopy      0.00 ± 0%       80.00 ± 0%        ? (p=0.000 n=10)
+vt-unsafe           0.00 ± 0%       80.00 ± 0%        ? (p=0.000 n=10)
+raw              0.000Ki ± 0%     4.859Ki ± 0%        ? (p=0.000 n=10)
+raw-alias           0.00 ± 0%       80.00 ± 0%        ? (p=0.000 n=10)
+raw-unsafe          0.00 ± 0%       80.00 ± 0%        ? (p=0.000 n=10)
+json             6.050Ki ± 0%     5.133Ki ± 0%  -15.16% (p=0.000 n=10)
+geomean                       ¹   1.089Ki       ?
+¹ summaries must be >0 to compute geomean
+
+               │    encode    │               decode                │
+               │  allocs/op   │ allocs/op   vs base                 │
+pbgo             2.000 ± 0%     4.000 ± 0%  +100.00% (p=0.000 n=10)
+pbgo-reuse       0.000 ± 0%     3.000 ± 0%         ? (p=0.000 n=10)
+gogo             0.000 ± 0%     3.000 ± 0%         ? (p=0.000 n=10)
+vt               0.000 ± 0%     3.000 ± 0%         ? (p=0.000 n=10)
+vt-pool          0.000 ± 0%     3.000 ± 0%         ? (p=0.000 n=10)
+vt-pool-nocopy   0.000 ± 0%     1.000 ± 0%         ? (p=0.000 n=10)
+vt-unsafe        0.000 ± 0%     1.000 ± 0%         ? (p=0.000 n=10)
+raw              0.000 ± 0%     3.000 ± 0%         ? (p=0.000 n=10)
+raw-alias        0.000 ± 0%     1.000 ± 0%         ? (p=0.000 n=10)
+raw-unsafe       0.000 ± 0%     1.000 ± 0%         ? (p=0.000 n=10)
+json             2.000 ± 0%     8.000 ± 0%  +300.00% (p=0.000 n=10)
+geomean                     ¹   2.258       ?
+¹ summaries must be >0 to compute geomean
+
+pkg: github.com/ethersphere/bee-diet/rpc-bench/internal/fixture
+ │             │
+ │   sec/op    │
+   982.1n ± 1%
+
+ │              │
+ │     B/s      │
+   3.892Gi ± 1%
+
+ │            │
+ │    B/op    │
+   0.000 ± 0%
+
+ │            │
+ │ allocs/op  │
+   0.000 ± 0%

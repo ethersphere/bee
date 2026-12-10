@@ -1,0 +1,27 @@
+// Bee diet experiment: gogofaster copy of the benchmark messages.
+syntax = "proto3";
+
+package beediet.bench.gogo.v1;
+
+option go_package = "pbgogo";
+
+service ChunkService {
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+}
+
+message PutRequest {
+  bytes address = 1;
+  bytes data = 2;
+}
+
+message PutResponse {}
+
+message GetRequest {
+  bytes address = 1;
+}
+
+message GetResponse {
+  bytes address = 1;
+  bytes data = 2;
+}

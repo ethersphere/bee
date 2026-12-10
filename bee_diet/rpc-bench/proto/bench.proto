@@ -1,0 +1,27 @@
+// Bee diet experiment: minimal Put/Get messages for RPC benchmarks.
+syntax = "proto3";
+
+package beediet.bench.v1;
+
+option go_package = "github.com/ethersphere/bee-diet/rpc-bench/pb";
+
+service ChunkService {
+  rpc Put(PutRequest) returns (PutResponse);
+  rpc Get(GetRequest) returns (GetResponse);
+}
+
+message PutRequest {
+  bytes address = 1;
+  bytes data = 2;
+}
+
+message PutResponse {}
+
+message GetRequest {
+  bytes address = 1;
+}
+
+message GetResponse {
+  bytes address = 1;
+  bytes data = 2;
+}

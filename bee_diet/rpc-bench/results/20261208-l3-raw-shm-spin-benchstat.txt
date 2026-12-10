@@ -1,0 +1,199 @@
+go: go version go1.26.9 linux/amd64
+kernel: 7.0.0-38-generic
+cpu: AMD Ryzen 7 PRO 4750U with Radeon Graphics
+governor: schedutil
+bee-rev: c3bb487a6736242940d2e8711eb1191fcfbd8122
+gomaxprocs-client: 4
+gomaxprocs-server: 4
+gogc: default
+gomemlimit: default
+goos: linux
+goarch: amd64
+pkg: github.com/ethersphere/bee-diet/rpc-bench/e2e
+        │      0       │                256                 │
+        │    sec/op    │   sec/op     vs base               │
+put 1     119.0µ ±  7%   129.0µ ± 4%  +8.38% (p=0.001 n=10)
+put 32    32.46µ ±  4%   33.02µ ± 9%       ~ (p=0.280 n=10)
+get 1     43.08µ ±  4%   43.18µ ± 9%       ~ (p=0.912 n=10)
+get 32    9.186µ ± 14%   8.580µ ± 7%  -6.60% (p=0.009 n=10)
+geomean   35.16µ         35.44µ       +0.79%
+
+        │      0       │                256                 │
+        │   chunks/s   │  chunks/s    vs base               │
+put 1     8.403k ±  7%   7.755k ± 4%  -7.72% (p=0.001 n=10)
+put 32    30.81k ±  4%   30.30k ± 8%       ~ (p=0.280 n=10)
+get 1     23.21k ±  4%   23.20k ± 9%       ~ (p=0.912 n=10)
+get 32    108.9k ± 12%   116.6k ± 7%  +7.08% (p=0.009 n=10)
+geomean   28.44k         28.23k       -0.74%
+
+        │      0       │                  256                  │
+        │   cli-B/op   │   cli-B/op     vs base                │
+put 1       36.98 ± 4%     31.94 ±  2%  -13.62% (p=0.000 n=10)
+put 32      42.05 ± 4%     42.26 ± 35%        ~ (p=0.853 n=10)
+get 1     4.811Ki ± 0%   4.810Ki ±  0%        ~ (p=0.770 n=10)
+get 32    4.821Ki ± 0%   4.819Ki ±  0%        ~ (p=0.359 n=10)
+geomean     440.9          425.6         -3.48%
+
+        │       0       │                 256                  │
+        │ cli-allocs/op │ cli-allocs/op  vs base               │
+put 1       563.6m ± 3%     555.0m ± 4%       ~ (p=0.071 n=10)
+put 32      574.5m ± 5%     598.9m ± 2%       ~ (p=0.110 n=10)
+get 1        2.537 ± 0%      2.560 ± 1%  +0.93% (p=0.003 n=10)
+get 32       2.559 ± 1%      2.542 ± 0%  -0.68% (p=0.033 n=10)
+geomean      1.204           1.213       +0.71%
+
+        │       0        │                  256                  │
+        │ cli-cpu-sec/op │ cli-cpu-sec/op  vs base               │
+put 1       181.7µ ±  7%     196.6µ ±  4%  +8.23% (p=0.002 n=10)
+put 32      129.8µ ±  4%     132.1µ ±  9%       ~ (p=0.280 n=10)
+get 1       64.93µ ±  5%     65.50µ ± 10%       ~ (p=0.579 n=10)
+get 32      36.10µ ± 13%     33.65µ ±  7%  -6.79% (p=0.007 n=10)
+geomean     86.23µ           86.98µ        +0.87%
+
+        │      0       │                256                 │
+        │   p50-sec    │   p50-sec    vs base               │
+put 1     115.3µ ±  8%   124.4µ ± 7%  +7.84% (p=0.004 n=10)
+put 32    1.016m ±  4%   1.028m ± 8%       ~ (p=0.481 n=10)
+get 1     37.82µ ±  4%   38.03µ ± 9%       ~ (p=0.782 n=10)
+get 32    264.7µ ± 10%   248.4µ ± 6%  -6.16% (p=0.019 n=10)
+geomean   185.0µ         186.4µ       +0.75%
+
+        │      0       │                 256                  │
+        │   p99-sec    │   p99-sec     vs base                │
+put 1     198.7µ ±  7%   229.3µ ±  3%  +15.38% (p=0.000 n=10)
+put 32    1.951m ± 16%   1.942m ± 18%        ~ (p=0.912 n=10)
+get 1     91.32µ ±  6%   84.16µ ± 10%        ~ (p=0.075 n=10)
+get 32    985.9µ ±  7%   854.5µ ±  7%  -13.33% (p=0.000 n=10)
+geomean   432.2µ         423.0µ         -2.13%
+
+        │      0       │                  256                  │
+        │   p999-sec   │   p999-sec     vs base                │
+put 1     324.1µ ±  9%   391.5µ ±  25%  +20.80% (p=0.000 n=10)
+put 32    3.816m ± 36%   4.150m ± 150%        ~ (p=0.089 n=10)
+get 1     157.1µ ±  8%   143.9µ ±  12%   -8.36% (p=0.000 n=10)
+get 32    1.582m ± 18%   1.549m ±   8%        ~ (p=0.393 n=10)
+geomean   744.5µ         775.8µ          +4.21%
+
+        │      0       │                256                 │
+        │  run-sec/op  │ run-sec/op   vs base               │
+put 1     119.0µ ±  7%   129.0µ ± 4%  +8.38% (p=0.001 n=10)
+put 32    32.45µ ±  4%   33.01µ ± 9%       ~ (p=0.280 n=10)
+get 1     43.08µ ±  4%   43.18µ ± 9%       ~ (p=0.912 n=10)
+get 32    9.183µ ± 14%   8.577µ ± 7%  -6.60% (p=0.009 n=10)
+geomean   35.16µ         35.43µ       +0.79%
+
+        │      0      │                 256                  │
+        │   run-ops   │   run-ops    vs base                 │
+put 1     20.00k ± 0%   20.00k ± 0%       ~ (p=1.000 n=10) ¹
+put 32    20.00k ± 0%   20.00k ± 0%       ~ (p=1.000 n=10) ¹
+get 1     20.00k ± 0%   20.00k ± 0%       ~ (p=1.000 n=10) ¹
+get 32    20.00k ± 0%   20.00k ± 0%       ~ (p=1.000 n=10) ¹
+geomean   20.00k        20.00k       +0.00%
+¹ all samples are equal
+
+        │      0       │                 256                 │
+        │   srv-B/op   │   srv-B/op    vs base               │
+put 1     8.684Ki ± 0%   8.822Ki ± 0%  +1.59% (p=0.000 n=10)
+put 32    8.577Ki ± 0%   8.570Ki ± 2%       ~ (p=0.196 n=10)
+get 1     5.478Ki ± 0%   5.477Ki ± 0%  -0.03% (p=0.029 n=10)
+get 32    5.463Ki ± 0%   5.462Ki ± 0%  -0.03% (p=0.028 n=10)
+geomean   6.871Ki        6.896Ki       +0.36%
+
+        │       0       │                 256                  │
+        │ srv-allocs/op │ srv-allocs/op  vs base               │
+put 1        55.02 ± 0%      54.96 ± 0%  -0.10% (p=0.011 n=10)
+put 32       50.73 ± 0%      50.75 ± 0%       ~ (p=0.617 n=10)
+get 1        17.00 ± 0%      16.98 ± 0%       ~ (p=0.304 n=10)
+get 32       16.57 ± 0%      16.56 ± 0%       ~ (p=0.868 n=10)
+geomean      29.78           29.76       -0.04%
+
+        │       0        │                  256                  │
+        │ srv-cpu-sec/op │ srv-cpu-sec/op  vs base               │
+put 1       149.1µ ±  8%     157.7µ ±  4%  +5.74% (p=0.023 n=10)
+put 32      112.3µ ±  3%     115.1µ ± 12%       ~ (p=0.063 n=10)
+get 1       59.93µ ±  4%     60.80µ ± 12%       ~ (p=0.971 n=10)
+get 32      35.65µ ± 12%     33.28µ ±  6%  -6.65% (p=0.003 n=10)
+geomean     77.33µ           77.83µ        +0.65%
+
+        │      0       │                    256                     │
+        │ srv-gc-cpu-% │ srv-gc-cpu-%   vs base                     │
+put 1     145.0m ±  9%
+put 32    547.8m ±  6%   4913.5m ± ∞ ¹  +796.95% (p=0.002 n=10+4)
+get 1     239.0m ± 11%
+get 32     1.055 ±  4%
+geomean   376.2m           4.913        +796.95%                  ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² benchmark set differs from baseline; geomeans may not be comparable
+
+        │       0       │                    256                     │
+        │ srv-gc-cycles │ srv-gc-cycles  vs base                     │
+put 1        5.000 ± 0%      0.000 ± 0%  -100.00% (p=0.000 n=10)
+put 32       5.000 ± 0%      0.000 ±  ?  -100.00% (p=0.000 n=10)
+get 1        3.000 ± 0%      0.000 ± 0%  -100.00% (p=0.000 n=10)
+get 32       3.000 ± 0%      0.000 ± 0%  -100.00% (p=0.000 n=10)
+geomean      3.873                       ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+        │       0        │                    256                     │
+        │ srv-gc-p99-sec │ srv-gc-p99-sec  vs base                    │
+put 1       90.11µ ± 27%
+put 32      180.2µ ± 45%     122.9µ ± ∞ ¹  -31.82% (p=0.006 n=10+4)
+get 1       90.11µ ± 45%     53.25µ ± ∞ ¹  -40.91% (p=0.046 n=10+4)
+get 32      163.8µ ± 20%
+geomean     124.4µ           80.89µ        -36.53%                  ²
+¹ need >= 6 samples for confidence interval at level 0.95
+² benchmark set differs from baseline; geomeans may not be comparable
+
+        │      0      │                   256                   │
+        │ srv-gc/kop  │ srv-gc/kop  vs base                     │
+put 1     250.0m ± 0%    0.0m ± 0%  -100.00% (p=0.000 n=10)
+put 32    250.0m ± 0%    0.0m ±  ?  -100.00% (p=0.000 n=10)
+get 1     150.0m ± 0%    0.0m ± 0%  -100.00% (p=0.000 n=10)
+get 32    150.0m ± 0%    0.0m ± 0%  -100.00% (p=0.000 n=10)
+geomean   193.6m                    ?                       ¹ ²
+¹ summaries must be >0 to compute geomean
+² ratios must be >0 to compute geomean
+
+        │       0        │                   256                   │
+        │ srv-maxrss-MiB │ srv-maxrss-MiB  vs base                 │
+put 1         75.97 ± 0%     538.85 ±  0%  +609.25% (p=0.000 n=10)
+put 32        110.2 ± 2%      601.7 ± 30%  +445.71% (p=0.000 n=10)
+get 1         69.89 ± 1%     630.10 ±  2%  +801.56% (p=0.000 n=10)
+get 32        103.6 ± 0%      724.8 ±  1%  +599.57% (p=0.000 n=10)
+geomean       88.25           620.3        +602.90%
+
+        │      0      │                   256                   │
+        │ warmup-ops  │   warmup-ops    vs base                 │
+put 1     4.000k ± 0%    2.000k ±   0%   -50.00% (p=0.000 n=10)
+put 32    4.000k ± 0%    4.000k ± 700%         ~ (p=0.467 n=10)
+get 1     4.000k ± 0%   32.000k ±   0%  +700.00% (p=0.000 n=10)
+get 32    4.000k ± 0%   32.000k ±   0%  +700.00% (p=0.000 n=10)
+geomean   4.000k         9.514k         +137.84%
+
+        │      0       │                  256                  │
+        │     B/op     │     B/op      vs base                 │
+put 1       24.00 ± 0%     24.00 ± 0%       ~ (p=1.000 n=10) ¹
+put 32      29.00 ± 3%     29.00 ± 3%       ~ (p=0.450 n=10)
+get 1     4.805Ki ± 0%   4.805Ki ± 0%       ~ (p=1.000 n=10) ¹
+get 32    4.812Ki ± 0%   4.812Ki ± 0%       ~ (p=0.383 n=10)
+geomean     360.4          360.4       +0.00%
+¹ all samples are equal
+
+        │     0      │                 256                 │
+        │ allocs/op  │ allocs/op   vs base                 │
+put 1     2.000 ± 0%   2.000 ± 0%       ~ (p=1.000 n=10) ¹
+put 32    2.000 ± 0%   2.000 ± 0%       ~ (p=1.000 n=10) ¹
+get 1     4.000 ± 0%   4.000 ± 0%       ~ (p=1.000 n=10) ¹
+get 32    4.000 ± 0%   4.000 ± 0%       ~ (p=1.000 n=10) ¹
+geomean   2.828        2.828       +0.00%
+¹ all samples are equal
+
+        │      256      │
+        │ srv-gc-p99-ns │
+put 1      0.000 ± 0%
+put 32     0.000 ± 0%
+get 1      0.000 ± 0%
+get 32     0.000 ± 0%
+geomean               ¹
+¹ summaries must be >0 to compute geomean
