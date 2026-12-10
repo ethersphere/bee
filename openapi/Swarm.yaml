@@ -69,7 +69,7 @@ paths:
         - in: path
           name: address
           schema:
-            $ref: "SwarmCommon.yaml#/components/schemas/SwarmEncryptedReference"
+            $ref: "SwarmCommon.yaml#/components/schemas/SwarmGranteeListReferenceParam"
           required: true
           description: Grantee list reference
         - $ref: "SwarmCommon.yaml#/components/parameters/SwarmRedundancyLevelParameter"
@@ -95,7 +95,7 @@ paths:
         - in: path
           name: address
           schema:
-            $ref: "SwarmCommon.yaml#/components/schemas/SwarmEncryptedReference"
+            $ref: "SwarmCommon.yaml#/components/schemas/SwarmGranteeListReferenceParam"
           required: true
           description: Grantee list reference
         - in: header

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/file"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
@@ -21,7 +23,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	mockstorer "github.com/ethersphere/bee/v2/pkg/storer/mock"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
-	"github.com/stretchr/testify/assert"
 )
 
 var mockStorer = mockstorer.New()
@@ -134,13 +135,19 @@ func TestGranteeRemove(t *testing.T) {
 		err := gl.Remove(removeList1)
 		assertNoError(t, "granteelist remove", err)
 		retVal := gl.Get()
-		assert.Equal(t, removeList2, retVal)
+		assert.Equal(t, keys[1:], retVal)
 	})
-	t.Run("Remove non-existent item should return NO", func(t *testing.T) {
+	t.Run("Remove non-existent item should return ErrRevocationIncomplete", func(t *testing.T) {
 		err := gl.Remove(removeList1)
-		assertNoError(t, "granteelist remove", err)
+		assert.ErrorIs(t, err, accesscontrol.ErrRevocationIncomplete)
 		retVal := gl.Get()
-		assert.Equal(t, removeList2, retVal)
+		assert.Equal(t, keys[1:], retVal)
+	})
+	t.Run("Remove with a non-existent item should change nothing", func(t *testing.T) {
+		err := gl.Remove([]*ecdsa.PublicKey{keys[1], keys[0]})
+		assert.ErrorIs(t, err, accesscontrol.ErrRevocationIncomplete)
+		retVal := gl.Get()
+		assert.Equal(t, keys[1:], retVal)
 	})
 	t.Run("Remove second and third item should return NO", func(t *testing.T) {
 		err := gl.Remove(removeList2)

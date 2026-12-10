@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/gorilla/mux"
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/jsonhttp"
@@ -18,8 +21,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/tracing"
-	"github.com/gorilla/mux"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 type bytesPostResponse struct {
@@ -45,6 +46,7 @@ func (s *Service) bytesUploadHandler(w http.ResponseWriter, r *http.Request) {
 		response("invalid header params", logger, w)
 		return
 	}
+	forceActEncryption(w, headers.Act, &headers.Encrypt)
 
 	rLevel := redundancy.DefaultUploadLevel
 	if headers.RLevel != nil {
@@ -166,6 +168,7 @@ func (s *Service) bytesUploadHandler(w http.ResponseWriter, r *http.Request) {
 	if headers.Act {
 		w.Header().Set(SwarmActHistoryAddressHeader, historyReference.String())
 		w.Header().Add(AccessControlExposeHeaders, SwarmActHistoryAddressHeader)
+		exposeEncryptionForced(w)
 	}
 	jsonhttp.Created(w, bytesPostResponse{
 		Reference: encryptedReference,

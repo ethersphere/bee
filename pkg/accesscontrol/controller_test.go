@@ -12,6 +12,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/sha3"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol/kvs"
 	"github.com/ethersphere/bee/v2/pkg/encryption"
@@ -19,9 +23,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"golang.org/x/crypto/sha3"
 )
 
 //nolint:errcheck,gosec,wrapcheck
@@ -36,19 +37,19 @@ func getHistoryFixture(t *testing.T, ctx context.Context, ls file.LoadSaver, al 
 
 	kvs0, err := kvs.New(ls)
 	assertNoError(t, "kvs0 create", err)
-	al.AddGrantee(ctx, kvs0, publisher, publisher)
+	al.AddPublisher(ctx, kvs0, publisher, nil)
 	kvs0Ref, err := kvs0.Save(ctx)
 	assertNoError(t, "kvs0 save", err)
 	kvs1, err := kvs.New(ls)
 	assertNoError(t, "kvs1 create", err)
-	al.AddGrantee(ctx, kvs1, publisher, publisher)
-	al.AddGrantee(ctx, kvs1, publisher, &pk1.PublicKey)
+	al.AddPublisher(ctx, kvs1, publisher, nil)
+	al.AddGrantee(ctx, kvs1, publisher, &pk1.PublicKey, nil)
 	kvs1Ref, err := kvs1.Save(ctx)
 	assertNoError(t, "kvs1 save", err)
 	kvs2, err := kvs.New(ls)
 	assertNoError(t, "kvs2 create", err)
-	al.AddGrantee(ctx, kvs2, publisher, publisher)
-	al.AddGrantee(ctx, kvs2, publisher, &pk2.PublicKey)
+	al.AddPublisher(ctx, kvs2, publisher, nil)
+	al.AddGrantee(ctx, kvs2, publisher, &pk2.PublicKey, nil)
 	kvs2Ref, err := kvs2.Save(ctx)
 	assertNoError(t, "kvs2 save", err)
 	firstTime := time.Date(1994, time.April, 1, 0, 0, 0, 0, time.UTC).Unix()
@@ -71,7 +72,7 @@ func TestController_UploadHandler(t *testing.T) {
 	ls := createLs()
 
 	t.Run("New upload", func(t *testing.T) {
-		ref := swarm.RandAddress(t)
+		ref := randRef(t)
 		_, hRef, encRef, err := c.UploadHandler(ctx, ls, ref, &publisher.PublicKey, swarm.ZeroAddress)
 		assertNoError(t, "UploadHandler", err)
 
@@ -82,15 +83,17 @@ func TestController_UploadHandler(t *testing.T) {
 		actRef := entry.Reference()
 		act, err := kvs.NewReference(ls, actRef)
 		assertNoError(t, "kvs create ref", err)
-		expRef, err := al.EncryptRef(ctx, act, &publisher.PublicKey, ref)
-
-		assertNoError(t, "encrypt ref", err)
-		assert.Equal(t, encRef, expRef)
+		actNonce, err := accesscontrol.ActNonce(entry.Metadata())
+		assertNoError(t, "act nonce", err)
+		assert.NotNil(t, actNonce)
+		decRef, err := al.DecryptRef(ctx, act, encRef, &publisher.PublicKey, actNonce)
+		assertNoError(t, "decrypt ref", err)
+		assert.Equal(t, ref, decRef)
 		assert.NotEqual(t, hRef, swarm.ZeroAddress)
 	})
 
 	t.Run("Upload to same history", func(t *testing.T) {
-		ref := swarm.RandAddress(t)
+		ref := randRef(t)
 		_, hRef1, _, err := c.UploadHandler(ctx, ls, ref, &publisher.PublicKey, swarm.ZeroAddress)
 		assertNoError(t, "1st upload", err)
 		_, hRef2, encRef, err := c.UploadHandler(ctx, ls, ref, &publisher.PublicKey, hRef1)
@@ -108,10 +111,12 @@ func TestController_UploadHandler(t *testing.T) {
 		actRef := entry.Reference()
 		act, err := kvs.NewReference(ls, actRef)
 		assertNoError(t, "kvs create ref", err)
-		expRef, err := al.EncryptRef(ctx, act, &publisher.PublicKey, ref)
-
-		assertNoError(t, "encrypt ref", err)
-		assert.Equal(t, expRef, encRef)
+		actNonce, err := accesscontrol.ActNonce(entry.Metadata())
+		assertNoError(t, "act nonce", err)
+		assert.NotNil(t, actNonce)
+		decRef, err := al.DecryptRef(ctx, act, encRef, &publisher.PublicKey, actNonce)
+		assertNoError(t, "decrypt ref", err)
+		assert.Equal(t, ref, decRef)
 		assert.NotEqual(t, hRef2, swarm.ZeroAddress)
 	})
 }
@@ -124,7 +129,7 @@ func TestController_PublisherDownload(t *testing.T) {
 	al := accesscontrol.NewLogic(diffieHellman)
 	c := accesscontrol.NewController(al)
 	ls := createLs()
-	ref := swarm.RandAddress(t)
+	ref := randRef(t)
 	href, err := getHistoryFixture(t, ctx, ls, al, &publisher.PublicKey)
 	assertNoError(t, "history fixture create", err)
 	h, err := accesscontrol.NewHistoryReference(ls, href)
@@ -134,7 +139,7 @@ func TestController_PublisherDownload(t *testing.T) {
 	actRef := entry.Reference()
 	act, err := kvs.NewReference(ls, actRef)
 	assertNoError(t, "kvs create ref", err)
-	encRef, err := al.EncryptRef(ctx, act, &publisher.PublicKey, ref)
+	encRef, err := al.EncryptRef(ctx, act, &publisher.PublicKey, ref, nil)
 	assertNoError(t, "encrypt ref", err)
 
 	dref, err := c.DownloadHandler(ctx, ls, encRef, &publisher.PublicKey, href, time.Now().Unix())
@@ -154,7 +159,7 @@ func TestController_GranteeDownload(t *testing.T) {
 	al := accesscontrol.NewLogic(diffieHellman)
 	ls := createLs()
 	c := accesscontrol.NewController(al)
-	ref := swarm.RandAddress(t)
+	ref := randRef(t)
 	href, err := getHistoryFixture(t, ctx, ls, publisherAL, &publisher.PublicKey)
 	assertNoError(t, "history fixture create", err)
 	h, err := accesscontrol.NewHistoryReference(ls, href)
@@ -165,7 +170,7 @@ func TestController_GranteeDownload(t *testing.T) {
 	actRef := entry.Reference()
 	act, err := kvs.NewReference(ls, actRef)
 	assertNoError(t, "kvs create ref", err)
-	encRef, err := publisherAL.EncryptRef(ctx, act, &publisher.PublicKey, ref)
+	encRef, err := publisherAL.EncryptRef(ctx, act, &publisher.PublicKey, ref, nil)
 
 	assertNoError(t, "encrypt ref", err)
 	dref, err := c.DownloadHandler(ctx, ls, encRef, &publisher.PublicKey, href, ts)
@@ -193,7 +198,7 @@ func TestController_UpdateHandler(t *testing.T) {
 
 	t.Run("add to new list", func(t *testing.T) {
 		addList := []*ecdsa.PublicKey{&grantee.PublicKey}
-		granteeRef, _, _, _, err := c.UpdateHandler(ctx, ls, ls, swarm.ZeroAddress, swarm.ZeroAddress, &publisher.PublicKey, addList, nil)
+		granteeRef, _, _, _, err := c.UpdateHandler(ctx, ls, gls, swarm.ZeroAddress, swarm.ZeroAddress, &publisher.PublicKey, addList, nil)
 		assertNoError(t, "UpdateHandlererror", err)
 
 		gl, err := accesscontrol.NewGranteeListReference(ctx, ls, granteeRef)
@@ -212,7 +217,7 @@ func TestController_UpdateHandler(t *testing.T) {
 		assert.Len(t, gl.Get(), 1)
 
 		addList = []*ecdsa.PublicKey{&getPrivKey(0).PublicKey}
-		granteeRef, _, _, _, err = c.UpdateHandler(ctx, ls, ls, eglref, href, &publisher.PublicKey, addList, nil)
+		granteeRef, _, _, _, err = c.UpdateHandler(ctx, ls, gls, eglref, href, &publisher.PublicKey, addList, nil)
 		assertNoError(t, "UpdateHandler", err)
 		gl, err = accesscontrol.NewGranteeListReference(ctx, ls, granteeRef)
 		assertNoError(t, "create granteelist ref", err)
@@ -233,12 +238,14 @@ func TestController_UpdateHandler(t *testing.T) {
 		gl, err = accesscontrol.NewGranteeListReference(ctx, ls, granteeRef)
 
 		assertNoError(t, "create granteelist ref", err)
-		assert.Len(t, gl.Get(), 2)
+		// the publisher, stored in the list before it was kept out, is dropped on update
+		require.Len(t, gl.Get(), 1)
+		assert.True(t, gl.Get()[0].Equal(&grantee.PublicKey))
 	})
 	t.Run("add and revoke then get from history", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			addRevokeList := []*ecdsa.PublicKey{&grantee.PublicKey}
-			ref := swarm.RandAddress(t)
+			ref := randRef(t)
 			_, hRef, encRef, err := c.UploadHandler(ctx, ls, ref, &publisher.PublicKey, swarm.ZeroAddress)
 			require.NoError(t, err)
 
@@ -281,7 +288,7 @@ func TestController_UpdateHandler(t *testing.T) {
 		addList := []*ecdsa.PublicKey{&grantee.PublicKey, &grantee.PublicKey}
 		//nolint:ineffassign,staticcheck,wastedassign
 		granteeRef, eglref, _, _, err := c.UpdateHandler(ctx, ls, gls, swarm.ZeroAddress, href, &publisher.PublicKey, addList, nil)
-		granteeRef, _, _, _, err = c.UpdateHandler(ctx, ls, ls, eglref, href, &publisher.PublicKey, addList, nil)
+		granteeRef, _, _, _, err = c.UpdateHandler(ctx, ls, gls, eglref, href, &publisher.PublicKey, addList, nil)
 		assertNoError(t, "UpdateHandler", err)
 		gl, err := accesscontrol.NewGranteeListReference(ctx, ls, granteeRef)
 
@@ -290,7 +297,7 @@ func TestController_UpdateHandler(t *testing.T) {
 	})
 	t.Run("revoke non-existing", func(t *testing.T) {
 		addList := []*ecdsa.PublicKey{&grantee.PublicKey}
-		granteeRef, _, _, _, err := c.UpdateHandler(ctx, ls, ls, swarm.ZeroAddress, href, &publisher.PublicKey, addList, nil)
+		granteeRef, _, _, _, err := c.UpdateHandler(ctx, ls, gls, swarm.ZeroAddress, href, &publisher.PublicKey, addList, nil)
 		assertNoError(t, "UpdateHandler", err)
 		gl, err := accesscontrol.NewGranteeListReference(ctx, ls, granteeRef)
 

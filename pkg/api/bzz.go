@@ -84,6 +84,7 @@ func (s *Service) bzzUploadHandler(w http.ResponseWriter, r *http.Request) {
 		response("invalid header params", logger, w)
 		return
 	}
+	forceActEncryption(w, headers.Act, &headers.Encrypt)
 
 	var (
 		tag      uint64
@@ -352,6 +353,7 @@ func (s *Service) fileUploadHandler(
 	if act {
 		w.Header().Set(SwarmActHistoryAddressHeader, historyReference.String())
 		w.Header().Add(AccessControlExposeHeaders, SwarmActHistoryAddressHeader)
+		exposeEncryptionForced(w)
 	}
 
 	jsonhttp.Created(w, bzzUploadResponse{
