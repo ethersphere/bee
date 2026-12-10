@@ -1451,15 +1451,15 @@ func NewBee(
 					Impl:      redistribution.New(swarmAddress, overlayEthAddress, logger, transactionService, v.Address, vABI, contractGasLimit),
 				})
 			}
-			var redistributionContract redistribution.Contract
+			var redistributionContracts redistribution.Contracts
 			if len(redistributionImpls) == 1 {
-				redistributionContract = redistributionImpls[0].Impl
+				redistributionContracts = redistribution.Single(redistributionImpls[0].Impl)
 			} else {
 				redistributionSwitch, err := contractversion.New(logger, "redistribution", chainBackend, redistributionImpls)
 				if err != nil {
 					return nil, fmt.Errorf("redistribution contract versions: %w", err)
 				}
-				redistributionContract = redistribution.NewVersioned(redistributionSwitch, storageincentives.DefaultBlocksPerRound)
+				redistributionContracts = redistribution.NewVersioned(redistributionSwitch, storageincentives.DefaultBlocksPerRound)
 			}
 
 			isReserveSynced := func(depth uint8) bool {
@@ -1472,7 +1472,7 @@ func NewBee(
 				swarmAddress,
 				overlayEthAddress,
 				chainBackend,
-				redistributionContract,
+				redistributionContracts,
 				postageStampContractService,
 				stakingContract,
 				localStore,

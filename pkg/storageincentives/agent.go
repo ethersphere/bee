@@ -64,7 +64,7 @@ type Agent struct {
 	metrics                metrics
 	backend                ChainBackend
 	blocksPerRound         uint64
-	contract               redistribution.Contract
+	contracts              redistribution.Contracts
 	batchExpirer           postagecontract.PostageBatchExpirer
 	redistributionStatuser staking.RedistributionStatuser
 	store                  storer.Reserve
@@ -84,7 +84,7 @@ type Agent struct {
 func New(overlay swarm.Address,
 	ethAddress common.Address,
 	backend ChainBackend,
-	contract redistribution.Contract,
+	contracts redistribution.Contracts,
 	batchExpirer postagecontract.PostageBatchExpirer,
 	redistributionStatuser staking.RedistributionStatuser,
 	store storer.Reserve,
@@ -105,7 +105,7 @@ func New(overlay swarm.Address,
 		metrics:                newMetrics(),
 		backend:                backend,
 		logger:                 logger.WithName(loggerName).Register(),
-		contract:               contract,
+		contracts:              contracts,
 		batchExpirer:           batchExpirer,
 		store:                  store,
 		reserveSyncedFunc:      reserveSyncedFunc,
@@ -273,9 +273,6 @@ func (a *Agent) start(blockTime time.Duration, blocksPerRound, blocksPerPhase ui
 }
 
 func (a *Agent) handleCommit(ctx context.Context, round uint64) error {
-	// pin contract calls to the version of this round, see redistribution.WithRound
-	ctx = redistribution.WithRound(ctx, round)
-
 	// commit event handler has to be guarded with lock to avoid
 	// race conditions when handler is triggered again from sample phase
 	a.commitLock.Lock()
@@ -309,9 +306,6 @@ func (a *Agent) handleCommit(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleReveal(ctx context.Context, round uint64) error {
-	// pin contract calls to the version of this round, see redistribution.WithRound
-	ctx = redistribution.WithRound(ctx, round)
-
 	// reveal requires the commitKey from the same round
 	commitKey, exists := a.state.CommitKey(round)
 	if !exists {
@@ -329,7 +323,7 @@ func (a *Agent) handleReveal(ctx context.Context, round uint64) error {
 	a.metrics.RevealPhase.Inc()
 
 	rsh := sample.ReserveSampleHash.Bytes()
-	txHash, err := a.contract.Reveal(a.txContext(ctx), sample.StorageRadius, rsh, commitKey)
+	txHash, err := a.contracts.ForRound(round).Reveal(a.txContext(ctx), sample.StorageRadius, rsh, commitKey)
 	if err != nil {
 		a.metrics.ErrReveal.Inc()
 		return err
@@ -342,9 +336,6 @@ func (a *Agent) handleReveal(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
-	// pin contract calls to the version of this round, see redistribution.WithRound
-	ctx = redistribution.WithRound(ctx, round)
-
 	hasRevealed := a.state.HasRevealed(round)
 	if !hasRevealed {
 		// When there was no reveal in same round, phase is skipped
@@ -353,7 +344,9 @@ func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
 
 	a.metrics.ClaimPhase.Inc()
 
-	isWinner, err := a.contract.IsWinner(ctx)
+	contract := a.contracts.ForRound(round)
+
+	isWinner, err := contract.IsWinner(ctx)
 	if err != nil {
 		a.metrics.ErrWinner.Inc()
 		return err
@@ -387,7 +380,7 @@ func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
 		return fmt.Errorf("sample not found")
 	}
 
-	anchor2, err := a.contract.ReserveSalt(ctx)
+	anchor2, err := contract.ReserveSalt(ctx)
 	if err != nil {
 		a.logger.Info("failed getting anchor after second reveal", "err", err)
 	}
@@ -397,7 +390,7 @@ func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
 		return fmt.Errorf("making inclusion proofs: %w", err)
 	}
 
-	txHash, err := a.contract.Claim(a.txContext(ctx), proofs)
+	txHash, err := contract.Claim(a.txContext(ctx), proofs)
 	if err != nil {
 		a.metrics.ErrClaim.Inc()
 		return fmt.Errorf("claiming win: %w", err)
@@ -418,9 +411,6 @@ func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleSample(ctx context.Context, round uint64) (bool, error) {
-	// pin contract calls to the version of this round, see redistribution.WithRound
-	ctx = redistribution.WithRound(ctx, round)
-
 	// minimum proximity between the anchor and the stored chunks
 	committedDepth := a.store.CommittedDepth()
 
@@ -429,7 +419,9 @@ func (a *Agent) handleSample(ctx context.Context, round uint64) (bool, error) {
 		return false, nil
 	}
 
-	isPlaying, err := a.contract.IsPlaying(ctx, committedDepth)
+	contract := a.contracts.ForRound(round)
+
+	isPlaying, err := contract.IsPlaying(ctx, committedDepth)
 	if err != nil {
 		a.metrics.ErrCheckIsPlaying.Inc()
 		return false, err
@@ -442,7 +434,7 @@ func (a *Agent) handleSample(ctx context.Context, round uint64) (bool, error) {
 	a.metrics.NeighborhoodSelected.Inc()
 	a.logger.Info("neighbourhood chosen", "round", round)
 
-	salt, err := a.contract.ReserveSalt(ctx)
+	salt, err := contract.ReserveSalt(ctx)
 	if err != nil {
 		return false, fmt.Errorf("reserve salt: %w", err)
 	}
@@ -565,7 +557,7 @@ func (a *Agent) commit(ctx context.Context, sample SampleData, round uint64) err
 		return err
 	}
 
-	txHash, err := a.contract.Commit(a.txContext(ctx), obfuscatedHash, round)
+	txHash, err := a.contracts.ForRound(round).Commit(a.txContext(ctx), obfuscatedHash, round)
 	if err != nil {
 		a.metrics.ErrCommit.Inc()
 		return err
