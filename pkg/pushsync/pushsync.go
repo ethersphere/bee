@@ -112,6 +112,13 @@ type receiptResult struct {
 	err      error
 }
 
+// shallowReceipt is a receipt that checkReceipt rejected with
+// ErrShallowReceipt, and the proximity order of its storer to the chunk.
+type shallowReceipt struct {
+	receipt *pb.Receipt
+	po      uint8
+}
+
 func New(
 	address swarm.Address,
 	networkID uint64,
@@ -382,15 +389,13 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 	ps.metrics.TotalRequests.Inc()
 
 	var (
-		sentErrorsLeft       = 1
-		preemptiveTicker     <-chan time.Time
-		inflight             int
-		parallelForwards     = maxMultiplexForwards
-		shallowReceiptResult *pb.Receipt
-		shallowReceiptPO     uint8
-		toleratedReceipt     *pb.Receipt // best tolerated shallow receipt
-		toleratedPO          uint8
-		op                   *originPush // first hops of an origin
+		sentErrorsLeft   = 1
+		preemptiveTicker <-chan time.Time
+		inflight         int
+		parallelForwards = maxMultiplexForwards
+		bestShallow      shallowReceipt // shallow receipt with the highest proximity
+		bestTolerated    shallowReceipt // tolerated receipt with the highest proximity
+		op               *originPush    // first hops of an origin
 	)
 
 	if origin {
@@ -430,12 +435,12 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 	// tolerated receipt counts as synced, any other is ErrShallowReceipt.
 	shallowOutcome := func() (*pb.Receipt, error) {
 		// the radius may have changed since the receipt arrived
-		if toleratedReceipt != nil && ps.tolerated(toleratedReceipt, toleratedPO, rad) {
+		if bestTolerated.receipt != nil && ps.tolerated(bestTolerated.receipt, bestTolerated.po, rad) {
 			ps.metrics.ToleratedReceipt.Inc()
-			ps.logger.Debug("tolerated receipt", "chunk_address", ch.Address(), "proximity_order", toleratedPO, "peer_radius", toleratedReceipt.StorageRadius, "self_radius", rad)
-			return toleratedReceipt, nil
+			ps.logger.Debug("tolerated receipt", "chunk_address", ch.Address(), "proximity_order", bestTolerated.po, "peer_radius", bestTolerated.receipt.StorageRadius, "self_radius", rad)
+			return bestTolerated.receipt, nil
 		}
-		return shallowReceiptResult, ErrShallowReceipt
+		return bestShallow.receipt, ErrShallowReceipt
 	}
 
 	// An origin whose budget is spent still waits for the pushes in flight:
@@ -498,7 +503,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 				if inflight == 0 {
 					if ps.fullNode {
 						// prefer a shallow peer over self-store when one exists
-						if shallowReceiptResult != nil {
+						if bestShallow.receipt != nil {
 							return shallowOutcome()
 						}
 						// An origin stores the chunk itself only within its AOR;
@@ -515,7 +520,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 							return nil, ErrOutOfDepthStoring
 						}
 					}
-					if shallowReceiptResult != nil {
+					if bestShallow.receipt != nil {
 						return shallowOutcome()
 					}
 					ps.logger.Debug("no peers left", "chunk_address", ch.Address(), "error", err)
@@ -582,13 +587,12 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 					op.record(rad, result.peer, nil)
 					return result.receipt, nil
 				case errors.Is(err, ErrShallowReceipt):
-					if shallowReceiptResult == nil || po > shallowReceiptPO {
-						shallowReceiptResult = result.receipt
-						shallowReceiptPO = po
+					if bestShallow.receipt == nil || po > bestShallow.po {
+						bestShallow = shallowReceipt{receipt: result.receipt, po: po}
 					}
 					// kept as a last resort, see shallowOutcome
-					if ps.tolerated(result.receipt, po, rad) && (toleratedReceipt == nil || po > toleratedPO) {
-						toleratedReceipt, toleratedPO = result.receipt, po
+					if ps.tolerated(result.receipt, po, rad) && (bestTolerated.receipt == nil || po > bestTolerated.po) {
+						bestTolerated = shallowReceipt{receipt: result.receipt, po: po}
 					}
 					fallthrough
 				default:
@@ -612,7 +616,7 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 		}
 	}
 
-	if shallowReceiptResult != nil {
+	if bestShallow.receipt != nil {
 		return shallowOutcome()
 	}
 	return nil, ErrNoPush
@@ -715,13 +719,18 @@ func (ps *PushSync) checkReceipt(receipt *pb.Receipt, firstHop swarm.Address, r 
 	return po, nil
 }
 
-// tolerated reports whether the storer that signed the receipt can be a node
-// with reserve capacity doubling. The committed depth of this node is
-// r+doubling. A storer at that depth can have a storage radius as low as
-// r+doubling-maxDoubling. po must not be less than that radius, or less than
-// the storage radius in the receipt.
+// tolerated reports whether the storer that signed a shallow receipt can be a
+// node with reserve capacity doubling. Callers use it only for a receipt that
+// checkReceipt rejected with ErrShallowReceipt.
 func (ps *PushSync) tolerated(receipt *pb.Receipt, po, r uint8) bool {
-	return int(po)+int(ps.maxDoubling) >= int(r)+int(ps.doubling) && uint32(po) >= receipt.StorageRadius
+	committedDepth := int(r) + int(ps.doubling)
+
+	// This node does not know the doubling of the storer, and the storage
+	// radius in the receipt is not signed. Thus the limit is the lowest
+	// storage radius that a storer can have at this committed depth.
+	minStorerRadius := committedDepth - int(ps.maxDoubling)
+
+	return int(po) >= minStorerRadius && uint32(po) >= receipt.StorageRadius
 }
 
 func (ps *PushSync) pushChunkToPeer(ctx context.Context, peer swarm.Address, ch swarm.Chunk) (receipt *pb.Receipt, err error) {

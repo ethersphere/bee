@@ -546,6 +546,49 @@ func testToleratedReceiptLastResort(t *testing.T) {
 	waitOnRecordAndTest(t, storer, recorder, chunk.Address(), chunk.Data())
 }
 
+// TestToleratedReceiptInStorerRadius verifies that the tolerated receipt ends
+// the push when another shallow receipt has a higher proximity but is outside
+// the radius of its storer.
+func TestToleratedReceiptInStorerRadius(t *testing.T) {
+	t.Parallel()
+
+	const (
+		originRadius   = 3
+		doublingRadius = 2 // one doubling
+		outsideRadius  = 4 // above the proximity of the receipt
+	)
+
+	chunk := testingc.GenerateTestRandomChunk()
+	origin := swarm.RandAddressAt(t, chunk.Address(), 0)
+
+	// Each peer is near the chunk by address, so it stores the chunk. The
+	// proximity of a receipt is the proximity of its signer.
+	doublingPeer := swarm.RandAddressAt(t, chunk.Address(), 10)
+	outsidePeer := swarm.RandAddressAt(t, chunk.Address(), 11)
+
+	// proximity 2, storage radius 2: shallow, tolerated
+	psDoubling, _ := createPushSyncNodeWithRadius(t, doublingPeer, defaultPrices, nil, nil, signerAtPO(t, chunk.Address(), doublingRadius), doublingRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+	// proximity 3, storage radius 4: shallow, outside the radius of its storer
+	psOutside, _ := createPushSyncNodeWithRadius(t, outsidePeer, defaultPrices, nil, nil, signerAtPO(t, chunk.Address(), originRadius), outsideRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+
+	recorder := streamtest.New(
+		streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+			doublingPeer.String(): psDoubling.Protocol(),
+			outsidePeer.String():  psOutside.Protocol(),
+		}),
+		streamtest.WithBaseAddr(origin),
+	)
+	psOrigin, _ := createPushSyncNodeWithDoubling(t, origin, defaultPrices, recorder, nil, nil, originRadius, 0, maxDoubling, mock.WithPeers(doublingPeer, outsidePeer))
+
+	receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
+	if err != nil {
+		t.Fatalf("got %v, want the tolerated receipt", err)
+	}
+	if po := receiptPO(t, receipt); po != doublingRadius {
+		t.Fatalf("got the receipt at proximity %d, want %d", po, doublingRadius)
+	}
+}
+
 // TestShallowReceiptThenValid verifies that a shallow receipt from one peer
 // does not end the push: the origin keeps the other multiplexed branch and
 // returns the valid receipt from it.
@@ -1811,6 +1854,22 @@ func signerAtPO(t *testing.T, addr swarm.Address, po uint8) crypto.Signer {
 			return signer
 		}
 	}
+}
+
+// receiptPO returns the proximity order to the chunk of the storer that signed
+// the receipt.
+func receiptPO(t *testing.T, receipt *pushsync.Receipt) uint8 {
+	t.Helper()
+
+	pubKey, err := crypto.Recover(receipt.Signature, receipt.Address.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storer, err := crypto.NewOverlayAddress(*pubKey, 1, receipt.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return swarm.Proximity(storer.Bytes(), receipt.Address.Bytes())
 }
 
 // shallowSigner returns a signer whose overlay is outside the neighborhood of
