@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 
+	gethabi "github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -167,5 +169,54 @@ func TestKnownChainContractVersionsValid(t *testing.T) {
 				t.Fatalf("%s %s: zero first address", name, list)
 			}
 		}
+	}
+}
+
+// TestRedistributionVersionSchedule pins the redistribution contracts and their
+// switchover rounds, so that bumping the ABI dependency cannot change them.
+func TestRedistributionVersionSchedule(t *testing.T) {
+	t.Parallel()
+
+	type version struct {
+		address   common.Address
+		fromRound uint64
+	}
+
+	for _, tc := range []struct {
+		name string
+		vs   []config.ContractVersion
+		want []version
+	}{
+		{
+			name: "mainnet",
+			vs:   config.Mainnet.RedistributionVersions,
+			want: []version{
+				{address: common.HexToAddress("0x5069cdfB3D9E56d23B1cAeE83CE6109A7E4fd62d")},
+			},
+		},
+		{
+			name: "testnet",
+			vs:   config.Testnet.RedistributionVersions,
+			want: []version{
+				{address: common.HexToAddress("0x5b718E36F5Ce2F2F7e25A397040436Ce6af3e89e")},
+				{address: common.HexToAddress("0x2a6A4940ceAc3c3ebeae13a819AAcE7EBEC256Ea"), fromRound: 81017},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if len(tc.vs) != len(tc.want) {
+				t.Fatalf("got %d versions, want %d", len(tc.vs), len(tc.want))
+			}
+			for i, want := range tc.want {
+				if got := tc.vs[i]; got.Address != want.address || got.FromRound != want.fromRound {
+					t.Fatalf("version %d: got address %s from round %d, want address %s from round %d", i, got.Address, got.FromRound, want.address, want.fromRound)
+				}
+				if _, err := gethabi.JSON(strings.NewReader(tc.vs[i].ABI)); err != nil {
+					t.Fatalf("version %d: parse abi: %v", i, err)
+				}
+			}
+		})
 	}
 }

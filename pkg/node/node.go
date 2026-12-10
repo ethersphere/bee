@@ -1459,7 +1459,7 @@ func NewBee(
 				if err != nil {
 					return nil, fmt.Errorf("redistribution contract versions: %w", err)
 				}
-				redistributionContract = redistribution.NewVersioned(redistributionSwitch)
+				redistributionContract = redistribution.NewVersioned(redistributionSwitch, storageincentives.DefaultBlocksPerRound)
 			}
 
 			isReserveSynced := func(depth uint8) bool {

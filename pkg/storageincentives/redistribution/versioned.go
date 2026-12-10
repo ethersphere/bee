@@ -13,18 +13,34 @@ import (
 )
 
 type versioned struct {
-	s *contractversion.Switch[Contract]
+	s              *contractversion.Switch[Contract]
+	blocksPerRound uint64
 }
 
 var _ Contract = (*versioned)(nil)
 
+type roundKey struct{}
+
+// WithRound returns a context that makes a versioned Contract use the version
+// active at the first block of round, regardless of the current block. Callers
+// acting on behalf of a round set it so that a call made late, after the next
+// round has started, still reaches the contract of the round it belongs to.
+func WithRound(ctx context.Context, round uint64) context.Context {
+	return context.WithValue(ctx, roundKey{}, round)
+}
+
 // NewVersioned returns a Contract that forwards every call to the version
-// active at the current block height.
-func NewVersioned(s *contractversion.Switch[Contract]) Contract {
-	return &versioned{s: s}
+// active at the first block of the round set with WithRound, or, without a
+// round, at the current block height. Version boundaries must be multiples of
+// blocksPerRound, so that a version only changes at a round boundary.
+func NewVersioned(s *contractversion.Switch[Contract], blocksPerRound uint64) Contract {
+	return &versioned{s: s, blocksPerRound: blocksPerRound}
 }
 
 func (v *versioned) active(ctx context.Context) (Contract, error) {
+	if round, ok := ctx.Value(roundKey{}).(uint64); ok {
+		return v.s.Select(round * v.blocksPerRound), nil
+	}
 	c, err := v.s.Active(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("active redistribution contract: %w", err)

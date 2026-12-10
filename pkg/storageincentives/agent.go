@@ -273,6 +273,9 @@ func (a *Agent) start(blockTime time.Duration, blocksPerRound, blocksPerPhase ui
 }
 
 func (a *Agent) handleCommit(ctx context.Context, round uint64) error {
+	// pin contract calls to the version of this round, see redistribution.WithRound
+	ctx = redistribution.WithRound(ctx, round)
+
 	// commit event handler has to be guarded with lock to avoid
 	// race conditions when handler is triggered again from sample phase
 	a.commitLock.Lock()
@@ -306,6 +309,9 @@ func (a *Agent) handleCommit(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleReveal(ctx context.Context, round uint64) error {
+	// pin contract calls to the version of this round, see redistribution.WithRound
+	ctx = redistribution.WithRound(ctx, round)
+
 	// reveal requires the commitKey from the same round
 	commitKey, exists := a.state.CommitKey(round)
 	if !exists {
@@ -336,6 +342,9 @@ func (a *Agent) handleReveal(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
+	// pin contract calls to the version of this round, see redistribution.WithRound
+	ctx = redistribution.WithRound(ctx, round)
+
 	hasRevealed := a.state.HasRevealed(round)
 	if !hasRevealed {
 		// When there was no reveal in same round, phase is skipped
@@ -409,6 +418,9 @@ func (a *Agent) handleClaim(ctx context.Context, round uint64) error {
 }
 
 func (a *Agent) handleSample(ctx context.Context, round uint64) (bool, error) {
+	// pin contract calls to the version of this round, see redistribution.WithRound
+	ctx = redistribution.WithRound(ctx, round)
+
 	// minimum proximity between the anchor and the stored chunks
 	committedDepth := a.store.CommittedDepth()
 
