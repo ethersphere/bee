@@ -419,7 +419,9 @@ func (a *Agent) handleSample(ctx context.Context, round uint64) (bool, error) {
 		return false, nil
 	}
 
-	contract := a.contracts.ForRound(round)
+	// the sample is committed and revealed in the next round, so selection
+	// and anchor must come from the contract active in that round
+	contract := a.contracts.ForRound(round + 1)
 
 	isPlaying, err := contract.IsPlaying(ctx, committedDepth)
 	if err != nil {
