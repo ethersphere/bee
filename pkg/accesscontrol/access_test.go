@@ -7,17 +7,16 @@ package accesscontrol_test
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	kvsmock "github.com/ethersphere/bee/v2/pkg/accesscontrol/kvs/mock"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
-	"github.com/stretchr/testify/assert"
 )
 
 func assertNoError(t *testing.T, msg string, err error) {
@@ -75,17 +74,17 @@ func TestDecryptRef_Publisher(t *testing.T) {
 	id1 := getPrivKey(1)
 	s := kvsmock.New()
 	al := setupAccessLogic()
-	err := al.AddGrantee(ctx, s, &id1.PublicKey, &id1.PublicKey)
+	err := al.AddPublisher(ctx, s, &id1.PublicKey, nil)
 	assertNoError(t, "AddGrantee", err)
 
-	byteRef, err := hex.DecodeString("39a5ea87b141fe44aa609c3327ecd896c0e2122897f5f4bbacf74db1033c5559")
+	byteRef, err := hex.DecodeString("39a5ea87b141fe44aa609c3327ecd896c0e2122897f5f4bbacf74db1033c555936b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f")
 	assertNoError(t, "DecodeString", err)
 	expectedRef := swarm.NewAddress(byteRef)
-	encryptedRef, err := al.EncryptRef(ctx, s, &id1.PublicKey, expectedRef)
+	encryptedRef, err := al.EncryptRef(ctx, s, &id1.PublicKey, expectedRef, nil)
 	assertNoError(t, "al encryptref", err)
 
 	t.Run("decrypt success", func(t *testing.T) {
-		actualRef, err := al.DecryptRef(ctx, s, encryptedRef, &id1.PublicKey)
+		actualRef, err := al.DecryptRef(ctx, s, encryptedRef, &id1.PublicKey, nil)
 		assertNoError(t, "decrypt ref", err)
 
 		if !expectedRef.Equal(actualRef) {
@@ -93,7 +92,7 @@ func TestDecryptRef_Publisher(t *testing.T) {
 		}
 	})
 	t.Run("decrypt with nil publisher", func(t *testing.T) {
-		_, err = al.DecryptRef(ctx, s, encryptedRef, nil)
+		_, err = al.DecryptRef(ctx, s, encryptedRef, nil, nil)
 		assertError(t, "al decryptref", err)
 	})
 }
@@ -101,31 +100,31 @@ func TestDecryptRef_Publisher(t *testing.T) {
 func TestDecryptRefWithGrantee_Success(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	id0, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	id0, err := crypto.GenerateSecp256k1Key()
 	assertNoError(t, "GenerateKey", err)
 	diffieHellman := accesscontrol.NewDefaultSession(id0)
 	al := accesscontrol.NewLogic(diffieHellman)
 
 	s := kvsmock.New()
-	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id0.PublicKey)
+	err = al.AddPublisher(ctx, s, &id0.PublicKey, nil)
 	assertNoError(t, "AddGrantee publisher", err)
 
-	id1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	id1, err := crypto.GenerateSecp256k1Key()
 	assertNoError(t, "GenerateKey", err)
-	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id1.PublicKey)
+	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id1.PublicKey, nil)
 	assertNoError(t, "AddGrantee id1", err)
 
-	byteRef, err := hex.DecodeString("39a5ea87b141fe44aa609c3327ecd896c0e2122897f5f4bbacf74db1033c5559")
+	byteRef, err := hex.DecodeString("39a5ea87b141fe44aa609c3327ecd896c0e2122897f5f4bbacf74db1033c555936b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f")
 	assertNoError(t, "DecodeString", err)
 
 	expectedRef := swarm.NewAddress(byteRef)
 
-	encryptedRef, err := al.EncryptRef(ctx, s, &id0.PublicKey, expectedRef)
+	encryptedRef, err := al.EncryptRef(ctx, s, &id0.PublicKey, expectedRef, nil)
 	assertNoError(t, "al encryptref", err)
 
 	diffieHellman2 := accesscontrol.NewDefaultSession(id1)
 	granteeAccessLogic := accesscontrol.NewLogic(diffieHellman2)
-	actualRef, err := granteeAccessLogic.DecryptRef(ctx, s, encryptedRef, &id0.PublicKey)
+	actualRef, err := granteeAccessLogic.DecryptRef(ctx, s, encryptedRef, &id0.PublicKey, nil)
 	assertNoError(t, "grantee al decryptref", err)
 
 	if !expectedRef.Equal(actualRef) {
@@ -141,7 +140,7 @@ func TestAddPublisher(t *testing.T) {
 	ctx := context.Background()
 
 	al := setupAccessLogic()
-	err := al.AddGrantee(ctx, s, &id0.PublicKey, &id0.PublicKey)
+	err := al.AddPublisher(ctx, s, &id0.PublicKey, nil)
 	assertNoError(t, "AddGrantee", err)
 
 	decodedSavedLookupKey, err := hex.DecodeString(savedLookupKey)
@@ -172,13 +171,13 @@ func TestAddNewGranteeToContent(t *testing.T) {
 
 	s := kvsmock.New()
 	al := setupAccessLogic()
-	err := al.AddGrantee(ctx, s, &id0.PublicKey, &id0.PublicKey)
+	err := al.AddPublisher(ctx, s, &id0.PublicKey, nil)
 	assertNoError(t, "AddGrantee id0", err)
 
-	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id1.PublicKey)
+	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id1.PublicKey, nil)
 	assertNoError(t, "AddGrantee id1", err)
 
-	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id2.PublicKey)
+	err = al.AddGrantee(ctx, s, &id0.PublicKey, &id2.PublicKey, nil)
 	assertNoError(t, "AddGrantee id2", err)
 
 	lookupKeyAsByte, err := hex.DecodeString(publisherLookupKey)
