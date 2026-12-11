@@ -17,9 +17,9 @@ import (
 )
 
 // testnetRedistributionV095Round is the round at which testnet switches to the
-// v0.9.5-rc1 redistribution contract. It starts at block 12314584, expected
-// around 2026-12-11 09:00 UTC.
-const testnetRedistributionV095Round = 81017
+// v0.9.5-rc1 redistribution contract. It starts at block 12315496, expected
+// around 2026-12-11 11:50 UTC.
+const testnetRedistributionV095Round = 81023
 
 // ContractVersion describes a contract address and ABI that become active
 // at the given redistribution round.
