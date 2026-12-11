@@ -5,18 +5,10 @@
 package cmd
 
 import (
-	"io"
-
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-)
-
-type (
-	Command        = command
-	Option         = option
-	PasswordReader = passwordReader
 )
 
 // SubCommandForTest returns the registered subcommand with the given name.
@@ -34,58 +26,7 @@ func (c *Command) CheckUnknownParamsForTest(cmd *cobra.Command) error {
 	return c.CheckUnknownParams(cmd, nil)
 }
 
-var (
-	NewCommand                  = newCommand
-	CheckPostageSnapshotOptions = checkPostageSnapshotOptions
-
-	// avoid unused lint errors until the functions are used
-	_ = WithCfgFile
-	_ = WithInput
-	_ = WithErrorOutput
-	_ = WithPasswordReader
-)
-
-func WithCfgFile(f string) func(c *Command) {
-	return func(c *Command) {
-		c.cfgFile = f
-	}
-}
-
-func WithHomeDir(dir string) func(c *Command) {
-	return func(c *Command) {
-		c.homeDir = dir
-	}
-}
-
-func WithArgs(a ...string) func(c *Command) {
-	return func(c *Command) {
-		c.root.SetArgs(a)
-	}
-}
-
-func WithInput(r io.Reader) func(c *Command) {
-	return func(c *Command) {
-		c.root.SetIn(r)
-	}
-}
-
-func WithOutput(w io.Writer) func(c *Command) {
-	return func(c *Command) {
-		c.root.SetOut(w)
-	}
-}
-
-func WithErrorOutput(w io.Writer) func(c *Command) {
-	return func(c *Command) {
-		c.root.SetErr(w)
-	}
-}
-
-func WithPasswordReader(r PasswordReader) func(c *Command) {
-	return func(c *Command) {
-		c.passwordReader = r
-	}
-}
+var CheckPostageSnapshotOptions = checkPostageSnapshotOptions
 
 // SetCfgFileForTest sets the config file path after command construction. It
 // must be used instead of WithCfgFile because the global "config" flag's
