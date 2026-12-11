@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/pushsync"
 	"github.com/ethersphere/bee/v2/pkg/safe"
@@ -17,6 +18,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/topology"
 	"github.com/ethersphere/bee/v2/pkg/tracing"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -46,44 +48,8 @@ func (db *DB) DirectUpload() PutterSession {
 						span.End()
 					}()
 
-					for {
-						op := &pusher.Op{Chunk: ch, Err: make(chan error, 1), Direct: true, Span: span}
-						select {
-						case <-ctx.Done():
-							return ctx.Err()
-						case <-egCtx.Done():
-							return egCtx.Err()
-						case <-db.quit:
-							return ErrDBQuit
-						case db.pusherFeed <- op:
-							select {
-							case <-ctx.Done():
-								return ctx.Err()
-							case <-egCtx.Done():
-								return egCtx.Err()
-							case <-db.quit:
-								return ErrDBQuit
-							case err := <-op.Err:
-								if errors.Is(err, pushsync.ErrShallowReceipt) {
-									logger.Debug("direct upload: shallow receipt received, retrying", "chunk", ch.Address())
-								} else if errors.Is(err, topology.ErrNotFound) {
-									logger.Debug("direct upload: no peers available, retrying", "chunk", ch.Address())
-									// wait for peers instead of resubmitting in a tight loop
-									select {
-									case <-time.After(directUploadRetryDelay):
-									case <-ctx.Done():
-										return ctx.Err()
-									case <-egCtx.Done():
-										return egCtx.Err()
-									case <-db.quit:
-										return ErrDBQuit
-									}
-								} else {
-									return err
-								}
-							}
-						}
-					}
+					_, err = db.pushDirect(ctx, egCtx, logger, span, ch)
+					return err
 				}))
 				return nil
 			}),
@@ -92,6 +58,90 @@ func (db *DB) DirectUpload() PutterSession {
 		},
 		done:    func(swarm.Address) error { return eg.Wait() },
 		cleanup: func() error { _ = eg.Wait(); return nil },
+	}
+}
+
+// DirectUploadResult is the outcome of a direct upload of one chunk.
+type DirectUploadResult struct {
+	// Receipt is the receipt of the storer that took the chunk. It is nil
+	// when the node kept the chunk itself (Stored).
+	Receipt *pushsync.Receipt
+	// Stored is true when the node is the closest node to the chunk and put
+	// it in its own reserve instead of pushing it.
+	Stored bool
+}
+
+// DirectUploadChunk pushes one chunk to the network, like a DirectUpload
+// session, and returns the result of the push: the storer's receipt, or that
+// the node kept the chunk itself. It returns only when the push is over.
+func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUploadResult, error) {
+	select {
+	case db.directUploadLimiter <- struct{}{}:
+	case <-ctx.Done():
+		return DirectUploadResult{}, ctx.Err()
+	case <-db.quit:
+		return DirectUploadResult{}, ErrDBQuit
+	}
+	defer func() { <-db.directUploadLimiter }()
+
+	span, logger, ctx := db.tracer.FollowSpanFromContext(ctx, "put-direct-upload", db.logger)
+	span.SetAttributes(attribute.String("swarm.chunk.address", ch.Address().String()))
+	op, err := db.pushDirect(ctx, context.Background(), logger, span, ch)
+	if err != nil {
+		tracing.RecordError(span, err)
+	}
+	span.End()
+	if err != nil {
+		return DirectUploadResult{}, err
+	}
+	return DirectUploadResult{Receipt: op.Receipt, Stored: op.Stored}, nil
+}
+
+// pushDirect hands ch to the pusher and waits for the result. It submits the
+// chunk again after a shallow receipt, and after a delay while no peer is
+// available. It returns the last operation, which carries the push result.
+// Both ctx and stop end the wait.
+func (db *DB) pushDirect(ctx, stop context.Context, logger log.Logger, span trace.Span, ch swarm.Chunk) (*pusher.Op, error) {
+	for {
+		op := &pusher.Op{Chunk: ch, Err: make(chan error, 1), Direct: true, Span: span}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-stop.Done():
+			return nil, stop.Err()
+		case <-db.quit:
+			return nil, ErrDBQuit
+		case db.pusherFeed <- op:
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-stop.Done():
+				return nil, stop.Err()
+			case <-db.quit:
+				return nil, ErrDBQuit
+			case err := <-op.Err:
+				switch {
+				case errors.Is(err, pushsync.ErrShallowReceipt):
+					logger.Debug("direct upload: shallow receipt received, retrying", "chunk", ch.Address())
+				case errors.Is(err, topology.ErrNotFound):
+					logger.Debug("direct upload: no peers available, retrying", "chunk", ch.Address())
+					// wait for peers instead of resubmitting in a tight loop
+					select {
+					case <-time.After(directUploadRetryDelay):
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-stop.Done():
+						return nil, stop.Err()
+					case <-db.quit:
+						return nil, ErrDBQuit
+					}
+				case err != nil:
+					return nil, err
+				default:
+					return op, nil
+				}
+			}
+		}
 	}
 }
 

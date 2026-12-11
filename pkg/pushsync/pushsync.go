@@ -72,6 +72,8 @@ type Receipt struct {
 	Address   swarm.Address
 	Signature []byte
 	Nonce     []byte
+	// StorageRadius is the storage radius the storer reported.
+	StorageRadius uint8
 }
 
 type Storer interface {
@@ -349,9 +351,10 @@ func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Re
 	}
 	if errors.Is(err, ErrShallowReceipt) {
 		return &Receipt{
-			Address:   swarm.NewAddress(r.Address),
-			Signature: r.Signature,
-			Nonce:     r.Nonce,
+			Address:       swarm.NewAddress(r.Address),
+			Signature:     r.Signature,
+			Nonce:         r.Nonce,
+			StorageRadius: uint8(r.StorageRadius),
 		}, err
 	}
 	if err != nil {
@@ -359,9 +362,10 @@ func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Re
 	}
 
 	return &Receipt{
-		Address:   swarm.NewAddress(r.Address),
-		Signature: r.Signature,
-		Nonce:     r.Nonce,
+		Address:       swarm.NewAddress(r.Address),
+		Signature:     r.Signature,
+		Nonce:         r.Nonce,
+		StorageRadius: uint8(r.StorageRadius),
 	}, nil
 }
 

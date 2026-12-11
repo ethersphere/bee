@@ -5,9 +5,15 @@
 package node
 
 import (
+	"context"
 	"io"
 
+	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/log"
+	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/storage"
+	"github.com/ethersphere/bee/v2/pkg/storer"
+	"github.com/ethersphere/bee/v2/pkg/swarm"
 )
 
 var (
@@ -16,8 +22,36 @@ var (
 	IsChainEnabled        = isChainEnabled
 	SnapshotSkipReason    = snapshotSkipReason
 	ChooseSnapshotSource  = chooseSnapshotSource
-	NewRPCService         = newRPCService
 )
+
+// RPCTestDeps are the dependencies of the RPC service in tests.
+type RPCTestDeps struct {
+	Download func(cache bool) storage.Getter
+	Push     func(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
+	Batches  interface {
+		Get(id []byte) (*postage.Batch, error)
+	}
+	Signer    crypto.Signer
+	Nonce     []byte
+	NetworkID uint64
+	Radius    uint8
+}
+
+type rpcPushFunc func(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
+
+func (f rpcPushFunc) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error) {
+	return f(ctx, ch)
+}
+
+// NewTestRPCService builds the RPC service from test dependencies.
+func NewTestRPCService(d RPCTestDeps) RPCService {
+	return newRPCService(d.Download, rpcPushFunc(d.Push), d.Batches, rpcSelf{
+		signer:    d.Signer,
+		nonce:     d.Nonce,
+		networkID: d.NetworkID,
+		radius:    func() uint8 { return d.Radius },
+	})
+}
 
 // NewTestBeeWithClosers builds a Bee with only the push-sync and retrieval
 // closer fields set, for exercising the Shutdown closer registration.

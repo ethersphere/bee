@@ -956,7 +956,12 @@ func NewBee(
 		return nil, fmt.Errorf("localstore: %w", err)
 	}
 	b.localstoreCloser = localStore
-	b.RpcService = newRPCService(localStore.Download(true))
+	b.RpcService = newRPCService(localStore.Download, localStore, batchStore, rpcSelf{
+		signer:    signer,
+		nonce:     nonce,
+		networkID: networkID,
+		radius:    localStore.StorageRadius,
+	})
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {
