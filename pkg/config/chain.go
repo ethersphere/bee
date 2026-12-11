@@ -139,7 +139,7 @@ var (
 
 		PostageStampABI: abi.MainnetPostageStampABI,
 
-		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.MainnetStakingAddress), ABI: abi.MainnetStakingABI}},
+		StakingVersions: []ContractVersion{{Address: common.HexToAddress(abi.MainnetStakingAddress), ABI: abi.MainnetStakingABI}},
 		RedistributionVersions: []ContractVersion{
 			{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_4), ABI: abimain.RedistributionABIv0_9_4},
 			{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_5), ABI: abimain.RedistributionABIv0_9_5, FromRound: mainnetRedistributionV095Round},
