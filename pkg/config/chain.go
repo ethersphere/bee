@@ -21,6 +21,11 @@ import (
 // around 2026-12-11 11:50 UTC.
 const testnetRedistributionV095Round = 81023
 
+// mainnetRedistributionV095Round is the round at which mainnet switches to the
+// v0.9.5 redistribution contract. It starts at block 50157416, expected
+// around 2027-01-05 01:13 UTC.
+const mainnetRedistributionV095Round = 329983
+
 // ContractVersion describes a contract address and ABI that become active
 // at the given redistribution round.
 type ContractVersion struct {
@@ -135,7 +140,10 @@ var (
 		PostageStampABI: abi.MainnetPostageStampABI,
 
 		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.MainnetStakingAddress), ABI: abi.MainnetStakingABI}},
-		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_4), ABI: abimain.RedistributionABIv0_9_4}},
+		RedistributionVersions: []ContractVersion{
+			{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_4), ABI: abimain.RedistributionABIv0_9_4},
+			{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_5), ABI: abimain.RedistributionABIv0_9_5, FromRound: mainnetRedistributionV095Round},
+		},
 
 		AcceptedChequebookBytecodeHashes: [][32]byte{
 			mustHash("81d3de06cadb0970fc653f24cef4689243f9a3d702236370ecf4613673048145"),
