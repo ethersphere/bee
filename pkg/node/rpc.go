@@ -23,7 +23,7 @@ import (
 )
 
 // RPCService is the node's in-process service for programs that embed it,
-// such as the envelope. They receive it through Bee.RpcService after the node
+// such as the envelope. They receive it through Bee.RPCService after the node
 // has started and call it directly, without going over the HTTP API.
 //
 // The chunk methods follow the Chunk RPC SWIP: RetrieveChunk and UploadChunk,
