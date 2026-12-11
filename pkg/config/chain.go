@@ -12,7 +12,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/go-storage-incentives-abi/abi"
+	abimain "github.com/ethersphere/go-storage-incentives-abi/abi_main"
+	abitest "github.com/ethersphere/go-storage-incentives-abi/abi_test"
 )
+
+// testnetRedistributionV095Round is the round at which testnet switches to the
+// v0.9.5-rc1 redistribution contract. It starts at block 12315496, expected
+// around 2026-12-11 11:50 UTC.
+const testnetRedistributionV095Round = 81023
 
 // ContractVersion describes a contract address and ABI that become active
 // at the given redistribution round.
@@ -102,8 +109,11 @@ var (
 
 		PostageStampABI: abi.TestnetPostageStampABI,
 
-		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.TestnetStakingAddress), ABI: abi.TestnetStakingABI}},
-		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abi.TestnetRedistributionAddress), ABI: abi.TestnetRedistributionABI}},
+		StakingVersions: []ContractVersion{{Address: common.HexToAddress(abi.TestnetStakingAddress), ABI: abi.TestnetStakingABI}},
+		RedistributionVersions: []ContractVersion{
+			{Address: common.HexToAddress(abitest.RedistributionAddressv0_9_3_rc5), ABI: abitest.RedistributionABIv0_9_3_rc5},
+			{Address: common.HexToAddress(abitest.RedistributionAddressv0_9_5_rc1), ABI: abitest.RedistributionABIv0_9_5_rc1, FromRound: testnetRedistributionV095Round},
+		},
 
 		AcceptedChequebookBytecodeHashes: [][32]byte{
 			mustHash("ba50aa67c6e6f135a8ca57947c015c24192531d47e47a9ec212c0090e0486d46"),
@@ -125,7 +135,7 @@ var (
 		PostageStampABI: abi.MainnetPostageStampABI,
 
 		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abi.MainnetStakingAddress), ABI: abi.MainnetStakingABI}},
-		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abi.MainnetRedistributionAddress), ABI: abi.MainnetRedistributionABI}},
+		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abimain.RedistributionAddressv0_9_4), ABI: abimain.RedistributionABIv0_9_4}},
 
 		AcceptedChequebookBytecodeHashes: [][32]byte{
 			mustHash("81d3de06cadb0970fc653f24cef4689243f9a3d702236370ecf4613673048145"),
@@ -145,7 +155,7 @@ func GetByChainID(chainID int64) (ChainConfig, bool) {
 			SwarmTokenSymbol:       Testnet.SwarmTokenSymbol,
 			StakingVersions:        []ContractVersion{{ABI: abi.TestnetStakingABI}},
 			PostageStampABI:        abi.TestnetPostageStampABI,
-			RedistributionVersions: []ContractVersion{{ABI: abi.TestnetRedistributionABI}},
+			RedistributionVersions: []ContractVersion{{ABI: abitest.RedistributionABIv0_9_3_rc5}},
 		}, false
 	}
 }

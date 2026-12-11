@@ -5,77 +5,45 @@
 package redistribution
 
 import (
-	"context"
-	"fmt"
-
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/contractversion"
 )
 
+// Contracts selects the redistribution contract to use for a round.
+type Contracts interface {
+	// ForRound returns the contract that is active for the whole of round.
+	ForRound(round uint64) Contract
+}
+
+type single struct {
+	c Contract
+}
+
+var _ Contracts = (*single)(nil)
+
+// Single returns Contracts that selects c for every round.
+func Single(c Contract) Contracts {
+	return &single{c: c}
+}
+
+func (s *single) ForRound(uint64) Contract {
+	return s.c
+}
+
 type versioned struct {
-	s *contractversion.Switch[Contract]
+	s              *contractversion.Switch[Contract]
+	blocksPerRound uint64
 }
 
-var _ Contract = (*versioned)(nil)
+var _ Contracts = (*versioned)(nil)
 
-// NewVersioned returns a Contract that forwards every call to the version
-// active at the current block height.
-func NewVersioned(s *contractversion.Switch[Contract]) Contract {
-	return &versioned{s: s}
+// NewVersioned returns Contracts that selects the version active at the first
+// block of a round. The selection depends only on the round, not on the current
+// block, so a version changes only at a round boundary, even for calls made
+// after the round they belong to has ended.
+func NewVersioned(s *contractversion.Switch[Contract], blocksPerRound uint64) Contracts {
+	return &versioned{s: s, blocksPerRound: blocksPerRound}
 }
 
-func (v *versioned) active(ctx context.Context) (Contract, error) {
-	c, err := v.s.Active(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("active redistribution contract: %w", err)
-	}
-	return c, nil
-}
-
-func (v *versioned) ReserveSalt(ctx context.Context) ([]byte, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return c.ReserveSalt(ctx)
-}
-
-func (v *versioned) IsPlaying(ctx context.Context, depth uint8) (bool, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return false, err
-	}
-	return c.IsPlaying(ctx, depth)
-}
-
-func (v *versioned) IsWinner(ctx context.Context) (bool, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return false, err
-	}
-	return c.IsWinner(ctx)
-}
-
-func (v *versioned) Claim(ctx context.Context, proofs ChunkInclusionProofs) (common.Hash, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return common.Hash{}, err
-	}
-	return c.Claim(ctx, proofs)
-}
-
-func (v *versioned) Commit(ctx context.Context, obfusHash []byte, round uint64) (common.Hash, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return common.Hash{}, err
-	}
-	return c.Commit(ctx, obfusHash, round)
-}
-
-func (v *versioned) Reveal(ctx context.Context, storageDepth uint8, reserveCommitmentHash []byte, RandomNonce []byte) (common.Hash, error) {
-	c, err := v.active(ctx)
-	if err != nil {
-		return common.Hash{}, err
-	}
-	return c.Reveal(ctx, storageDepth, reserveCommitmentHash, RandomNonce)
+func (v *versioned) ForRound(round uint64) Contract {
+	return v.s.Select(round * v.blocksPerRound)
 }
