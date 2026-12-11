@@ -82,9 +82,15 @@ func (s *Switch[T]) Active(ctx context.Context) (T, error) {
 		var zero T
 		return zero, fmt.Errorf("block number: %w", err)
 	}
+	return s.Select(block), nil
+}
+
+// Select returns the implementation for block, like At, and logs when the
+// selected version differs from the one selected by the previous call.
+func (s *Switch[T]) Select(block uint64) T {
 	i := s.index(block)
 	if prev := s.last.Swap(int64(i)); prev != -1 && prev != int64(i) {
 		s.logger.Info("contract version switched", "contract", s.name, "from_block", s.versions[i].FromBlock)
 	}
-	return s.versions[i].Impl, nil
+	return s.versions[i].Impl
 }

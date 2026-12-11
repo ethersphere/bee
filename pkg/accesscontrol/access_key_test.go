@@ -28,7 +28,7 @@ func TestDecryptRefRejectsMalformedAccessKey(t *testing.T) {
 
 	// A distinct store: kvsmock.New() shares one global map between instances.
 	act := kvsmock.NewReference(swarm.RandAddress(t))
-	if err := al.AddGrantee(ctx, act, &key.PublicKey, &key.PublicKey); err != nil {
+	if err := al.AddPublisher(ctx, act, &key.PublicKey, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,7 +43,7 @@ func TestDecryptRefRejectsMalformedAccessKey(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := al.DecryptRef(ctx, act, swarm.RandAddress(t), &key.PublicKey)
+		_, err := al.DecryptRef(ctx, act, swarm.RandAddress(t), &key.PublicKey, nil)
 		done <- err
 	}()
 

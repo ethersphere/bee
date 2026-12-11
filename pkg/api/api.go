@@ -28,6 +28,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/go-playground/validator/v10"
+	"github.com/gorilla/mux"
+	"github.com/hashicorp/go-multierror"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.25.0"
+	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/semaphore"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/accounting"
 	"github.com/ethersphere/bee/v2/pkg/bps"
@@ -63,14 +72,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/topology/lightnode"
 	"github.com/ethersphere/bee/v2/pkg/tracing"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
-	"github.com/go-playground/validator/v10"
-	"github.com/gorilla/mux"
-	"github.com/hashicorp/go-multierror"
-	"github.com/prometheus/client_golang/prometheus"
-	"go.opentelemetry.io/otel/codes"
-	semconv "go.opentelemetry.io/otel/semconv/v1.25.0"
-	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/sync/semaphore"
 )
 
 // loggerName is the tree path name of the logger for this package.
@@ -100,6 +101,7 @@ const (
 	SwarmActTimestampHeader           = "Swarm-Act-Timestamp"
 	SwarmActPublisherHeader           = "Swarm-Act-Publisher"
 	SwarmActHistoryAddressHeader      = "Swarm-Act-History-Address"
+	SwarmEncryptionForcedHeader       = "Swarm-Encryption-Forced"
 	SwarmSocFieldsHeader              = "Swarm-Soc-Fields"
 	SwarmCacheWrappedChunkHeader      = "Swarm-Cache-Wrapped-Chunk"
 	SwarmCacheHeader                  = "Swarm-Cache"
@@ -138,6 +140,7 @@ var (
 	errInvalidContentType               = errors.New("invalid content-type")
 	errDirectoryStore                   = errors.New("could not store directory")
 	errFileStore                        = errors.New("could not store file")
+	errCouldNotSync                     = errors.New("could not sync chunk")
 	errInvalidPostageBatch              = errors.New("invalid postage batch id")
 	errBatchUnusable                    = errors.New("batch not usable")
 	errOperationSupportedOnlyInFullMode = errors.New("operation is supported only in full mode")

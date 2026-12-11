@@ -21,6 +21,7 @@ import (
 	mockac "github.com/ethersphere/bee/v2/pkg/accesscontrol/mock"
 	"github.com/ethersphere/bee/v2/pkg/api"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/encryption"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/jsonhttp"
@@ -32,8 +33,12 @@ import (
 	mockstorer "github.com/ethersphere/bee/v2/pkg/storer/mock"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
+	"github.com/stretchr/testify/assert"
 	"gitlab.com/nolash/go-mockbytes"
 )
+
+// actRefLen is the length of a version 1 published reference: the encrypted reference, a 16-byte nonce and the version byte.
+const actRefLen = encryption.ReferenceSize + 16 + 1
 
 //nolint:ireturn
 func prepareHistoryFixture(storer api.Storer) (accesscontrol.History, swarm.Address) {
@@ -79,7 +84,6 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 		testfile       = "testfile1"
 		storerMock     = mockstorer.New()
 		logger         = log.Noop
-		now            = time.Now().Unix()
 		g              = mockbytes.New(0, mockbytes.MockTypeStandard).WithModulus(255)
 		bytedata, _    = g.SequentialBytes(swarm.ChunkSize * 2)
 		tag, _         = storerMock.NewSession()
@@ -90,20 +94,15 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 		name        string
 		downurl     string
 		upurl       string
-		exphash     string
+		path        string // appended to the encrypted reference on download
 		data        io.Reader
 		expdata     []byte
 		contenttype string
-		resp        struct {
-			Reference swarm.Address `json:"reference"`
-		}
 	}{
 		{
 			name:        "bzz",
 			upurl:       "/bzz?name=sample.html",
 			downurl:     "/bzz",
-			exphash:     "a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade",
-			resp:        api.BzzUploadResponse{Reference: swarm.MustParseHexAddress("a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade")},
 			data:        strings.NewReader(testfile),
 			expdata:     []byte(testfile),
 			contenttype: "text/html; charset=utf-8",
@@ -112,8 +111,7 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 			name:    "bzz-dir",
 			upurl:   "/bzz?name=ipsum/lorem.txt",
 			downurl: "/bzz",
-			exphash: "6561b2a744d2a8f276270585da22e092c07c56624af83ac9969d52b54e87cee6/ipsum/lorem.txt",
-			resp:    api.BzzUploadResponse{Reference: swarm.MustParseHexAddress("6561b2a744d2a8f276270585da22e092c07c56624af83ac9969d52b54e87cee6")},
+			path:    "/ipsum/lorem.txt",
 			data: tarFiles(t, []f{
 				{
 					data: dirdata,
@@ -131,8 +129,6 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 			name:        "bytes",
 			upurl:       "/bytes",
 			downurl:     "/bytes",
-			exphash:     "e30da540bb9e1901169977fcf617f28b7f8df4537de978784f6d47491619a630",
-			resp:        api.BytesPostResponse{Reference: swarm.MustParseHexAddress("e30da540bb9e1901169977fcf617f28b7f8df4537de978784f6d47491619a630")},
 			data:        bytes.NewReader(bytedata),
 			expdata:     bytedata,
 			contenttype: "application/octet-stream",
@@ -147,10 +143,13 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 			jsonhttptest.WithRequestHeader(api.SwarmTagHeader, fmt.Sprintf("%d", tag.TagID)),
 			jsonhttptest.WithRequestHeader(api.SwarmRedundancyLevelHeader, "0"),
 			jsonhttptest.WithRequestBody(v.data),
-			jsonhttptest.WithExpectedJSONResponse(v.resp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, v.contenttype),
 		}
-		upTestOpts = append(upTestOpts, jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader))
+		upTestOpts = append(upTestOpts,
+			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
+			// ACT without Swarm-Encrypt: the payload is encrypted anyway
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
+		)
 		expcontenttype := v.contenttype
 		if v.name == "bzz-dir" {
 			expcontenttype = "text/plain; charset=utf-8"
@@ -165,13 +164,16 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 				AccessControl: mockac.New(),
 			})
 
+			var upResp api.BzzUploadResponse
 			header := jsonhttptest.Request(t, client, http.MethodPost, v.upurl, http.StatusCreated,
-				upTestOpts...,
+				append(upTestOpts, jsonhttptest.WithUnmarshalJSONResponse(&upResp))...,
 			)
+			assert.Len(t, upResp.Reference.Bytes(), actRefLen)
+			downPath := v.downurl + "/" + upResp.Reference.String() + v.path
 
 			historyRef := header.Get(api.SwarmActHistoryAddressHeader)
-			jsonhttptest.Request(t, client, http.MethodGet, v.downurl+"/"+v.exphash, http.StatusOK,
-				jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.Request(t, client, http.MethodGet, downPath, http.StatusOK,
+				jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 				jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, historyRef),
 				jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 				jsonhttptest.WithExpectedResponse(v.expdata),
@@ -181,8 +183,8 @@ func TestAccessLogicEachEndpointWithAct(t *testing.T) {
 
 			if v.name != "bzz-dir" {
 				t.Run("head", func(t *testing.T) {
-					jsonhttptest.Request(t, client, http.MethodHead, v.downurl+"/"+v.exphash, http.StatusOK,
-						jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+					jsonhttptest.Request(t, client, http.MethodHead, downPath, http.StatusOK,
+						jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 						jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, historyRef),
 						jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 						jsonhttptest.WithRequestBody(v.data),
@@ -213,7 +215,6 @@ func TestAccessLogicWithoutAct(t *testing.T) {
 		h, fixtureHref       = prepareHistoryFixture(storerMock)
 		logger               = log.Noop
 		fileName             = "sample.html"
-		now                  = time.Now().Unix()
 	)
 
 	t.Run("upload-w/-act-then-download-w/o-act", func(t *testing.T) {
@@ -225,20 +226,20 @@ func TestAccessLogicWithoutAct(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithHistory(h, fixtureHref.String())),
 		})
 		var (
-			testfile     = "testfile1"
-			encryptedRef = "a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade"
+			testfile = "testfile1"
+			upResp   api.BzzUploadResponse
 		)
 		jsonhttptest.Request(t, client, http.MethodPost, fileUploadResource+"?name="+fileName, http.StatusCreated,
 			jsonhttptest.WithRequestHeader(api.SwarmActHeader, "true"),
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusNotFound,
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -284,7 +285,7 @@ func TestAccessLogicWithoutAct(t *testing.T) {
 		)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(rootHash), http.StatusNotFound,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -310,7 +311,6 @@ func TestAccessLogicInvalidPath(t *testing.T) {
 		storerMock           = mockstorer.New()
 		_, fixtureHref       = prepareHistoryFixture(storerMock)
 		logger               = log.Noop
-		now                  = time.Now().Unix()
 	)
 
 	t.Run("invalid-path-params", func(t *testing.T) {
@@ -324,7 +324,7 @@ func TestAccessLogicInvalidPath(t *testing.T) {
 		encryptedRef := "asd"
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusBadRequest,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -361,7 +361,6 @@ func TestAccessLogicHistory(t *testing.T) {
 		h, fixtureHref       = prepareHistoryFixture(storerMock)
 		logger               = log.Noop
 		fileName             = "sample.html"
-		now                  = time.Now().Unix()
 	)
 
 	t.Run("empty-history-upload-then-download-and-check-data", func(t *testing.T) {
@@ -373,24 +372,24 @@ func TestAccessLogicHistory(t *testing.T) {
 			AccessControl: mockac.New(),
 		})
 		var (
-			testfile     = "testfile1"
-			encryptedRef = "a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade"
+			testfile = "testfile1"
+			upResp   api.BzzUploadResponse
 		)
 		header := jsonhttptest.Request(t, client, http.MethodPost, fileUploadResource+"?name="+fileName, http.StatusCreated,
 			jsonhttptest.WithRequestHeader(api.SwarmActHeader, "true"),
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		historyRef := header.Get(api.SwarmActHistoryAddressHeader)
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusOK,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, historyRef),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedResponse([]byte(testfile)),
@@ -409,8 +408,8 @@ func TestAccessLogicHistory(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithHistory(h, fixtureHref.String())),
 		})
 		var (
-			encryptedRef = "c611199e1b3674d6bf89a83e518bd16896bf5315109b4a23dcb4682a02d17b97"
-			testfile     = `<!DOCTYPE html>
+			upResp   api.BzzUploadResponse
+			testfile = `<!DOCTYPE html>
 			<html>
 			<body>
 
@@ -427,16 +426,16 @@ func TestAccessLogicHistory(t *testing.T) {
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusOK,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedResponse([]byte(testfile)),
@@ -455,23 +454,23 @@ func TestAccessLogicHistory(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithHistory(h, fixtureHref.String())),
 		})
 		var (
-			testfile     = "testfile1"
-			encryptedRef = "a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade"
+			testfile = "testfile1"
+			upResp   api.BzzUploadResponse
 		)
 		jsonhttptest.Request(t, client, http.MethodPost, fileUploadResource+"?name="+fileName, http.StatusCreated,
 			jsonhttptest.WithRequestHeader(api.SwarmActHeader, "true"),
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusNotFound,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, "fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396"),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -516,7 +515,7 @@ func TestAccessLogicHistory(t *testing.T) {
 		encryptedRef := "a5df670544eaea29e61b19d8739faa4573b19e4426e58a173e51ed0b5e7e2ade"
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusNotFound,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedResponseHeader(api.ContentTypeHeader, "application/json; charset=utf-8"),
 		)
@@ -550,9 +549,9 @@ func TestAccessLogicTimestamp(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithHistory(h, fixtureHref.String())),
 		})
 		var (
-			thirdTime    = time.Date(2015, time.April, 1, 0, 0, 0, 0, time.UTC).Unix()
-			encryptedRef = "c611199e1b3674d6bf89a83e518bd16896bf5315109b4a23dcb4682a02d17b97"
-			testfile     = `<!DOCTYPE html>
+			thirdTime = time.Date(2015, time.April, 1, 0, 0, 0, 0, time.UTC).Unix()
+			upResp    api.BzzUploadResponse
+			testfile  = `<!DOCTYPE html>
 			<html>
 			<body>
 
@@ -569,13 +568,13 @@ func TestAccessLogicTimestamp(t *testing.T) {
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusOK,
 			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(thirdTime, 10)),
@@ -649,7 +648,6 @@ func TestAccessLogicPublisher(t *testing.T) {
 		h, fixtureHref       = prepareHistoryFixture(storerMock)
 		logger               = log.Noop
 		fileName             = "sample.html"
-		now                  = time.Now().Unix()
 	)
 
 	t.Run("upload-then-download-w/-publisher-and-check-data", func(t *testing.T) {
@@ -661,8 +659,8 @@ func TestAccessLogicPublisher(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithHistory(h, fixtureHref.String()), mockac.WithPublisher(publisher)),
 		})
 		var (
-			encryptedRef = "a5a26b4915d7ce1622f9ca52252092cf2445f98d359dabaf52588c05911aaf4f"
-			testfile     = `<!DOCTYPE html>
+			upResp   api.BzzUploadResponse
+			testfile = `<!DOCTYPE html>
 			<html>
 			<body>
 
@@ -679,16 +677,16 @@ func TestAccessLogicPublisher(t *testing.T) {
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusOK,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedResponse([]byte(testfile)),
@@ -707,9 +705,9 @@ func TestAccessLogicPublisher(t *testing.T) {
 			AccessControl: mockac.New(mockac.WithPublisher(publisher)),
 		})
 		var (
-			publickey    = "b786dd84b61485de12146fd9c4c02d87e8fd95f0542765cb7fc3d2e428c0bcfb"
-			encryptedRef = "a5a26b4915d7ce1622f9ca52252092cf2445f98d359dabaf52588c05911aaf4f"
-			testfile     = `<!DOCTYPE html>
+			publickey = "b786dd84b61485de12146fd9c4c02d87e8fd95f0542765cb7fc3d2e428c0bcfb"
+			upResp    api.BzzUploadResponse
+			testfile  = `<!DOCTYPE html>
 			<html>
 			<body>
 
@@ -725,17 +723,17 @@ func TestAccessLogicPublisher(t *testing.T) {
 			jsonhttptest.WithRequestHeader(api.SwarmActHeader, "true"),
 			jsonhttptest.WithRequestHeader(api.SwarmPostageBatchIdHeader, batchOkStr),
 			jsonhttptest.WithRequestBody(strings.NewReader(testfile)),
-			jsonhttptest.WithExpectedJSONResponse(api.BzzUploadResponse{
-				Reference: swarm.MustParseHexAddress(encryptedRef),
-			}),
+			jsonhttptest.WithUnmarshalJSONResponse(&upResp),
 			jsonhttptest.WithRequestHeader(api.ContentTypeHeader, "text/html; charset=utf-8"),
 			jsonhttptest.WithNonEmptyResponseHeader(api.SwarmTagHeader),
-			jsonhttptest.WithExpectedResponseHeader(api.ETagHeader, fmt.Sprintf("%q", encryptedRef)),
+			jsonhttptest.WithExpectedResponseHeader(api.SwarmEncryptionForcedHeader, "true"),
 		)
+		encryptedRef := upResp.Reference.String()
+		assert.Len(t, upResp.Reference.Bytes(), actRefLen)
 
 		historyRef := header.Get(api.SwarmActHistoryAddressHeader)
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusBadRequest,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, historyRef),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publickey),
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -766,7 +764,7 @@ func TestAccessLogicPublisher(t *testing.T) {
 		})
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusBadRequest,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, downloader),
 			jsonhttptest.WithExpectedJSONResponse(jsonhttp.StatusResponse{
@@ -813,7 +811,7 @@ func TestAccessLogicPublisher(t *testing.T) {
 		})
 
 		jsonhttptest.Request(t, client, http.MethodGet, fileDownloadResource(encryptedRef), http.StatusNotFound,
-			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(now, 10)),
+			jsonhttptest.WithRequestHeader(api.SwarmActTimestampHeader, strconv.FormatInt(time.Now().Unix(), 10)),
 			jsonhttptest.WithRequestHeader(api.SwarmActHistoryAddressHeader, fixtureHref.String()),
 			jsonhttptest.WithRequestHeader(api.SwarmActPublisherHeader, publisher),
 			jsonhttptest.WithExpectedResponseHeader(api.ContentTypeHeader, "application/json; charset=utf-8"),

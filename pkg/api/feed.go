@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/gorilla/mux"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
+	"github.com/ethersphere/bee/v2/pkg/encryption"
 	"github.com/ethersphere/bee/v2/pkg/feeds"
 	"github.com/ethersphere/bee/v2/pkg/feeds/sequence"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
@@ -24,12 +27,12 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/manifest/mantaray"
 	"github.com/ethersphere/bee/v2/pkg/manifest/simple"
 	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/soc"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
-	"github.com/gorilla/mux"
 )
 
 const (
@@ -262,8 +265,11 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 		logger:         logger,
 	}
 
-	l := loadsave.New(s.storer.ChunkStore(), s.storer.Cache(), requestPipelineFactory(r.Context(), putter, false, rLevel), rLevel)
-	feedManifest, err := manifest.NewDefaultManifest(l, false)
+	// The feed manifest is derived from owner and topic, so its address is guessable unless it is encrypted.
+	encrypt := false
+	forceActEncryption(w, headers.Act, &encrypt)
+	l := loadsave.New(s.storer.ChunkStore(), s.storer.Cache(), requestPipelineFactory(r.Context(), putter, encrypt, rLevel), rLevel)
+	feedManifest, err := manifest.NewDefaultManifest(l, encrypt)
 	if err != nil {
 		logger.Debug("create manifest failed", "error", err)
 		logger.Error(nil, "create manifest failed")
@@ -282,7 +288,12 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 		feedMetadataEntryType:  feeds.Sequence.String(), // only sequence allowed for now
 	}
 
-	emptyAddr := make([]byte, 32)
+	// The root entry is empty, but it must be as wide as the manifest's references: the entry
+	// width is written in the node header and the reader uses it for the fork references too.
+	emptyAddr := make([]byte, swarm.HashSize)
+	if encrypt {
+		emptyAddr = make([]byte, encryption.ReferenceSize)
+	}
 
 	// a feed manifest stores the metadata at the root "/" path
 	err = feedManifest.Add(r.Context(), "/", manifest.NewEntry(swarm.NewAddress(emptyAddr), meta))
@@ -337,13 +348,19 @@ func (s *Service) feedPostHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		logger.Debug("done split failed", "error", err)
 		logger.Error(nil, "done split failed")
-		jsonhttp.InternalServerError(ow, "done split failed")
+		switch {
+		case errors.Is(err, pusher.ErrCouldNotSync):
+			jsonhttp.InternalServerError(ow, errCouldNotSync)
+		default:
+			jsonhttp.InternalServerError(ow, "done split failed")
+		}
 		return
 	}
 
 	if headers.Act {
 		w.Header().Set(SwarmActHistoryAddressHeader, historyReference.String())
 		w.Header().Set(AccessControlExposeHeaders, SwarmActHistoryAddressHeader)
+		exposeEncryptionForced(w)
 	}
 	jsonhttp.Created(w, feedReferenceResponse{Reference: encryptedReference})
 }

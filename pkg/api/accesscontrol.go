@@ -13,9 +13,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/gorilla/mux"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
@@ -26,14 +27,12 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
-	"github.com/gorilla/mux"
 )
 
 type addressKey struct{}
 
 const granteeListEncrypt = true
 
-// getAddressFromContext is a helper function to extract the address from the context.
 // isEmptyReference reports whether the content address of a reference, its
 // first swarm.HashSize bytes, is all zeros. An encrypted reference appends the
 // decryption key to the content address.
@@ -42,6 +41,7 @@ func isEmptyReference(ref swarm.Address) bool {
 	return len(b) >= swarm.HashSize && swarm.NewAddress(b[:swarm.HashSize]).IsEmpty()
 }
 
+// getAddressFromContext is a helper function to extract the address from the context.
 func getAddressFromContext(ctx context.Context) swarm.Address {
 	v, ok := ctx.Value(addressKey{}).(swarm.Address)
 	if ok {
@@ -126,7 +126,8 @@ func (s *Service) actDecryptionHandler() func(h http.Handler) http.Handler {
 				return
 			}
 
-			timestamp := time.Now().Unix()
+			// Without a timestamp, read the latest version: the reader's clock may lag behind the publisher's.
+			timestamp := accesscontrol.LatestTimestamp
 			if headers.Timestamp != nil {
 				timestamp = *headers.Timestamp
 			}
@@ -152,6 +153,12 @@ func (s *Service) actDecryptionHandler() func(h http.Handler) http.Handler {
 					jsonhttp.NotFound(w, "act or history entry not found")
 				case errors.Is(err, accesscontrol.ErrInvalidTimestamp):
 					jsonhttp.BadRequest(w, "invalid timestamp")
+				case errors.Is(err, accesscontrol.ErrInvalidActNonce):
+					jsonhttp.BadRequest(w, "invalid history entry")
+				case errors.Is(err, accesscontrol.ErrInvalidReference):
+					jsonhttp.BadRequest(w, "invalid encrypted reference")
+				case errors.Is(err, accesscontrol.ErrUnsupportedReferenceVersion):
+					jsonhttp.BadRequest(w, "unsupported encrypted reference version")
 				case errors.Is(err, accesscontrol.ErrInvalidPublicKey) || errors.Is(err, accesscontrol.ErrSecretKeyInfinity):
 					jsonhttp.BadRequest(w, "invalid public key")
 				case errors.Is(err, accesscontrol.ErrUnexpectedType):
@@ -167,6 +174,22 @@ func (s *Service) actDecryptionHandler() func(h http.Handler) http.Handler {
 			}
 			h.ServeHTTP(w, r.WithContext(setAddressInContext(ctx, reference)))
 		})
+	}
+}
+
+// forceActEncryption turns on payload encryption for an ACT upload that did not ask for it.
+// ACT only encrypts the reference: unencrypted content stays public, and its address is guessable.
+func forceActEncryption(w http.ResponseWriter, act bool, encrypt *bool) {
+	if act && !*encrypt {
+		*encrypt = true
+		w.Header().Set(SwarmEncryptionForcedHeader, "true")
+	}
+}
+
+// exposeEncryptionForced exposes the Swarm-Encryption-Forced header to browsers, if it was set.
+func exposeEncryptionForced(w http.ResponseWriter) {
+	if w.Header().Get(SwarmEncryptionForcedHeader) != "" {
+		w.Header().Add(AccessControlExposeHeaders, SwarmEncryptionForcedHeader)
 	}
 }
 
@@ -237,7 +260,14 @@ func (s *Service) actListGranteesHandler(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		logger.Debug("could not get grantees", "error", err)
 		logger.Error(nil, "could not get grantees")
-		jsonhttp.NotFound(w, "granteelist not found")
+		switch {
+		case errors.Is(err, accesscontrol.ErrInvalidReference):
+			jsonhttp.BadRequest(w, "invalid grantee list reference")
+		case errors.Is(err, accesscontrol.ErrUnsupportedReferenceVersion):
+			jsonhttp.BadRequest(w, "unsupported grantee list reference version")
+		default:
+			jsonhttp.NotFound(w, "granteelist not found")
+		}
 		return
 	}
 	granteeSlice := make([]string, len(grantees))
@@ -387,6 +417,16 @@ func (s *Service) actGrantRevokeHandler(w http.ResponseWriter, r *http.Request) 
 			jsonhttp.NotFound(w, "act or history entry not found")
 		case errors.Is(err, accesscontrol.ErrNoGranteeFound):
 			jsonhttp.BadRequest(w, "remove from empty grantee list")
+		case errors.Is(err, accesscontrol.ErrRevocationIncomplete):
+			jsonhttp.BadRequest(w, "revoked key not in grantee list")
+		case errors.Is(err, accesscontrol.ErrNothingToAdd):
+			jsonhttp.BadRequest(w, "nothing to update: the publisher is not a grantee")
+		case errors.Is(err, accesscontrol.ErrInvalidGranteeListRef) || errors.Is(err, accesscontrol.ErrInvalidReference):
+			jsonhttp.BadRequest(w, "invalid grantee list reference")
+		case errors.Is(err, accesscontrol.ErrUnsupportedReferenceVersion):
+			jsonhttp.BadRequest(w, "unsupported grantee list reference version")
+		case errors.Is(err, accesscontrol.ErrInvalidActNonce):
+			jsonhttp.BadRequest(w, "invalid history entry")
 		case errors.Is(err, accesscontrol.ErrUnexpectedType):
 			jsonhttp.BadRequest(w, "failed to create history")
 		default:

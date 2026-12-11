@@ -124,7 +124,7 @@ components:
       type: object
       properties:
         ref:
-          $ref: "#/components/schemas/SwarmEncryptedReference"
+          $ref: "#/components/schemas/SwarmGranteeListReference"
         historyref:
           $ref: "#/components/schemas/SwarmEncryptedReference"
 
@@ -296,8 +296,10 @@ components:
       maximum: 18446744073709551615
 
     GasPrice:
-      description: Gas price refers to the amount you’re willing to pay for every unit of gas.
+      description: Gas price in wei refers to the amount you’re willing to pay for every unit of gas. Must be between 0 and 1000 gwei.
       type: integer
+      minimum: 0
+      maximum: 1000000000000
 
     FeePriority:
       description: Fee priority used to price a transaction from eth_feeHistory.
@@ -700,6 +702,30 @@ components:
       pattern: "^[A-Fa-f0-9]{128}$"
       example: "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f2d2810619d29b5dbefd5d74abce25d58b81b251baddb9c3871cf0d6967deaae2"
 
+    SwarmActReference:
+      description: "Reference encrypted under an ACT access key: the encrypted 64-byte reference, its 16-byte nonce and the version byte 0x10 (version 1). ACT uploads return this form; 64-byte references returned by earlier ACT uploads still decrypt."
+      type: string
+      pattern: "^[A-Fa-f0-9]{162}$"
+      example: "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f2d2810619d29b5dbefd5d74abce25d58b81b251baddb9c3871cf0d6967deaae29a1d8b5ce3a1a9d1e2f76c8a3d0e4b5f10"
+
+    SwarmGranteeListReference:
+      description: "Publisher-encrypted grantee list reference: the encrypted 64-byte reference, its 16-byte nonce and the version byte 0x10 (version 1)."
+      type: string
+      pattern: "^[A-Fa-f0-9]{162}$"
+      example: "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f2d2810619d29b5dbefd5d74abce25d58b81b251baddb9c3871cf0d6967deaae29a1d8b5ce3a1a9d1e2f76c8a3d0e4b5f10"
+
+    SwarmLegacyGranteeListReference:
+      description: "Grantee list reference without a nonce, as returned before version 1. Accepted for existing grantee lists only."
+      deprecated: true
+      type: string
+      pattern: "^[A-Fa-f0-9]{128}$"
+      example: "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f2d2810619d29b5dbefd5d74abce25d58b81b251baddb9c3871cf0d6967deaae2"
+
+    SwarmGranteeListReferenceParam:
+      oneOf:
+        - $ref: "#/components/schemas/SwarmGranteeListReference"
+        - $ref: "#/components/schemas/SwarmLegacyGranteeListReference"
+
     DomainName:
       type: string
       pattern: '^[A-Za-z0-9]+\.[A-Za-z0-9]+$'
@@ -785,6 +811,7 @@ components:
       oneOf:
         - $ref: "#/components/schemas/SwarmAddress"
         - $ref: "#/components/schemas/SwarmEncryptedReference"
+        - $ref: "#/components/schemas/SwarmActReference"
         - $ref: "#/components/schemas/DomainName"
 
     SwapCashoutResult:
@@ -1523,6 +1550,12 @@ components:
             $ref: "#/components/schemas/ProblemDetails"
     "402":
       description: Payment Required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProblemDetails"
+    "403":
+      description: Forbidden. Returned for a POST, PUT, PATCH or DELETE request sent by a browser from an origin that is not listed in cors-allowed-origins.
       content:
         application/json:
           schema:

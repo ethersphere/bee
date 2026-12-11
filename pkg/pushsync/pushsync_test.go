@@ -19,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/accounting"
 	accountingmock "github.com/ethersphere/bee/v2/pkg/accounting/mock"
+	"github.com/ethersphere/bee/v2/pkg/cac"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	cryptomock "github.com/ethersphere/bee/v2/pkg/crypto/mock"
 	"github.com/ethersphere/bee/v2/pkg/log"
@@ -378,9 +379,9 @@ func TestOutOfDepthStoring(t *testing.T) {
 	}
 }
 
-// TestForwarderUnwrapsOnce verifies that a forwarder left without peers does
-// not unwrap the chunk again after its handler has already unwrapped it.
-func TestForwarderUnwrapsOnce(t *testing.T) {
+// TestForwarderOutOfDepthNoUnwrap verifies that a forwarder left without peers
+// does not unwrap a chunk that it refuses to store.
+func TestForwarderOutOfDepthNoUnwrap(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
@@ -404,15 +405,15 @@ func TestForwarderUnwrapsOnce(t *testing.T) {
 		}
 		synctest.Wait()
 
-		if got := unwrapped.Load(); got != 1 {
-			t.Fatalf("got %d unwraps, want 1", got)
+		if got := unwrapped.Load(); got != 0 {
+			t.Fatalf("got %d unwraps, want 0", got)
 		}
 	})
 }
 
-// TestOriginUnwrap verifies that an origin without a peer that takes the chunk
-// unwraps the chunk only when it keeps the chunk itself.
-func TestOriginUnwrap(t *testing.T) {
+// TestOriginNoUnwrap verifies that an origin without a peer that takes the
+// chunk does not unwrap the chunk, whether it keeps the chunk or not.
+func TestOriginNoUnwrap(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -422,26 +423,23 @@ func TestOriginUnwrap(t *testing.T) {
 	)
 
 	for _, tc := range []struct {
-		name        string
-		radius      uint8
-		topology    mock.Option
-		wantErr     error
-		wantUnwraps int32
+		name     string
+		radius   uint8
+		topology mock.Option
+		wantErr  error
 	}{
 		{
-			name:        "within AOR",
-			radius:      0,
-			topology:    mock.WithClosestPeerErr(topology.ErrNotFound),
-			wantErr:     topology.ErrWantSelf,
-			wantUnwraps: 1,
+			name:     "within AOR",
+			radius:   0,
+			topology: mock.WithClosestPeerErr(topology.ErrNotFound),
+			wantErr:  topology.ErrWantSelf,
 		},
 		{
 			// the only peer gives an error
-			name:        "outside of AOR",
-			radius:      31,
-			topology:    mock.WithPeers(peer),
-			wantErr:     pushsync.ErrOutOfDepthStoring,
-			wantUnwraps: 0,
+			name:     "outside of AOR",
+			radius:   31,
+			topology: mock.WithPeers(peer),
+			wantErr:  pushsync.ErrOutOfDepthStoring,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -464,8 +462,8 @@ func TestOriginUnwrap(t *testing.T) {
 				}
 				synctest.Wait()
 
-				if got := unwrapped.Load(); got != tc.wantUnwraps {
-					t.Fatalf("got %d unwraps, want %d", got, tc.wantUnwraps)
+				if got := unwrapped.Load(); got != 0 {
+					t.Fatalf("got %d unwraps, want 0", got)
 				}
 			})
 		})
@@ -1261,6 +1259,7 @@ type testStorer struct {
 	chunksMu       sync.Mutex
 	chunksPut      map[string]swarm.Chunk
 	chunksReported map[string]int
+	putErr         error
 }
 
 func (ts *testStorer) ReservePutter() storage.Putter {
@@ -1268,6 +1267,9 @@ func (ts *testStorer) ReservePutter() storage.Putter {
 		func(ctx context.Context, chunk swarm.Chunk) error {
 			ts.chunksMu.Lock()
 			defer ts.chunksMu.Unlock()
+			if ts.putErr != nil {
+				return ts.putErr
+			}
 			ts.chunksPut[chunk.Address().ByteString()] = chunk
 			return nil
 		},
@@ -1633,4 +1635,256 @@ func TestOriginInflightWaitCancelled(t *testing.T) {
 		time.Sleep(delay)
 		synctest.Wait()
 	})
+}
+
+type dispatchNode struct {
+	ps      *pushsync.PushSync
+	storer  *testStorer
+	unwraps chan swarm.Chunk
+	gsocs   chan *soc.SOC
+}
+
+func newDispatchNode(t *testing.T, addr swarm.Address, radius uint8, stampErr error, recorder *streamtest.Recorder, mockOpts ...mock.Option) *dispatchNode {
+	t.Helper()
+
+	n := &dispatchNode{
+		storer: &testStorer{
+			chunksPut:      make(map[string]swarm.Chunk),
+			chunksReported: make(map[string]int),
+		},
+		unwraps: make(chan swarm.Chunk, 8),
+		gsocs:   make(chan *soc.SOC, 8),
+	}
+
+	validStamp := func(ch swarm.Chunk) (swarm.Chunk, error) {
+		if stampErr != nil {
+			return nil, stampErr
+		}
+		return ch, nil
+	}
+
+	key, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n.ps = pushsync.New(
+		addr, 1, blockHash.Bytes(),
+		streamtest.NewRecorderDisconnecter(recorder),
+		n.storer,
+		func() (uint8, error) { return radius, nil },
+		mock.NewTopologyDriver(mockOpts...),
+		true,
+		func(ch swarm.Chunk) { n.unwraps <- ch },
+		func(s *soc.SOC) { n.gsocs <- s },
+		validStamp,
+		log.Noop,
+		accountingmock.NewAccounting(),
+		pricermock.NewMockService(fixedPrice, fixedPrice),
+		crypto.NewDefaultSigner(key),
+		nil,
+		stabilmock.NewSubscriber(true),
+	)
+	t.Cleanup(func() { n.ps.Close() })
+
+	return n
+}
+
+func (n *dispatchNode) deliver(t *testing.T, addr swarm.Address, ch swarm.Chunk) *pb.Receipt {
+	t.Helper()
+
+	sender := swarm.MustParseHexAddress("ffff000000000000000000000000000000000000000000000000000000000000")
+	recorder := streamtest.New(streamtest.WithProtocols(n.ps.Protocol()), streamtest.WithBaseAddr(sender))
+
+	stream, err := recorder.NewStream(context.Background(), addr, nil, pushsync.ProtocolName, pushsync.ProtocolVersion, pushsync.StreamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	stamp, err := ch.Stamp().MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w, r := protobuf.NewWriterAndReader(stream)
+	if err := w.WriteMsg(&pb.Delivery{Address: ch.Address().Bytes(), Data: ch.Data(), Stamp: stamp}); err != nil {
+		t.Fatal(err)
+	}
+
+	var receipt pb.Receipt
+	if err := r.ReadMsg(&receipt); err != nil {
+		t.Fatal(err)
+	}
+
+	return &receipt
+}
+
+func wantDispatches[T any](t *testing.T, c <-chan T, want int) {
+	t.Helper()
+
+	for i := range want {
+		select {
+		case <-c:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("got %d dispatches, want %d", i, want)
+		}
+	}
+
+	select {
+	case <-c:
+		t.Fatalf("got more than %d dispatches", want)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func dispatchSOC(t *testing.T) swarm.Chunk {
+	t.Helper()
+
+	key, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wrapped := testingc.FixtureChunk("7000")
+	sch, err := soc.New(make([]byte, swarm.HashSize), wrapped).Sign(crypto.NewDefaultSigner(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return sch.WithStamp(wrapped.Stamp())
+}
+
+// TestHandlerDispatchAfterStamp checks that the handler passes a chunk to the
+// PSS and GSOC subscribers only after its stamp is validated and the chunk is
+// stored, and only once.
+func TestHandlerDispatchAfterStamp(t *testing.T) {
+	t.Parallel()
+
+	var (
+		errStamp = errors.New("batch not found")
+		addr     = swarm.MustParseHexAddress("8000000000000000000000000000000000000000000000000000000000000000")
+	)
+
+	t.Run("invalid stamp cac", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, errStamp, nil)
+		receipt := n.deliver(t, addr, testingc.FixtureChunk("7000"))
+		if receipt.Err == "" {
+			t.Fatal("want receipt error")
+		}
+		wantDispatches(t, n.unwraps, 0)
+		if len(n.storer.chunksPut) != 0 {
+			t.Fatal("chunk stored")
+		}
+	})
+
+	t.Run("invalid stamp soc", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, errStamp, nil)
+		receipt := n.deliver(t, addr, dispatchSOC(t))
+		if receipt.Err == "" {
+			t.Fatal("want receipt error")
+		}
+		wantDispatches(t, n.gsocs, 0)
+		if len(n.storer.chunksPut) != 0 {
+			t.Fatal("chunk stored")
+		}
+	})
+
+	t.Run("valid stamp cac", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, nil, nil)
+		receipt := n.deliver(t, addr, testingc.FixtureChunk("7000"))
+		if receipt.Err != "" {
+			t.Fatal(receipt.Err)
+		}
+		wantDispatches(t, n.unwraps, 1)
+		wantDispatches(t, n.gsocs, 0)
+	})
+
+	t.Run("valid stamp soc", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, nil, nil)
+		receipt := n.deliver(t, addr, dispatchSOC(t))
+		if receipt.Err != "" {
+			t.Fatal(receipt.Err)
+		}
+		wantDispatches(t, n.gsocs, 1)
+		wantDispatches(t, n.unwraps, 0)
+	})
+
+	t.Run("reserve rejects cac", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, nil, nil)
+		n.storer.putErr = storage.ErrOverwriteNewerChunk
+		receipt := n.deliver(t, addr, testingc.FixtureChunk("7000"))
+		if receipt.Err == "" {
+			t.Fatal("want receipt error")
+		}
+		wantDispatches(t, n.unwraps, 0)
+	})
+
+	t.Run("reserve rejects soc", func(t *testing.T) {
+		t.Parallel()
+
+		n := newDispatchNode(t, addr, 0, nil, nil)
+		n.storer.putErr = storage.ErrOverwriteNewerChunk
+		receipt := n.deliver(t, addr, dispatchSOC(t))
+		if receipt.Err == "" {
+			t.Fatal("want receipt error")
+		}
+		wantDispatches(t, n.gsocs, 0)
+	})
+
+	forwarderAddr := swarm.MustParseHexAddress("4000000000000000000000000000000000000000000000000000000000000000")
+
+	for _, tc := range []struct {
+		name           string
+		chunk          func(*testing.T) swarm.Chunk
+		storerStampErr error
+	}{
+		{name: "forwarder cac", chunk: func(*testing.T) swarm.Chunk { return testingc.FixtureChunk("7000") }},
+		{name: "forwarder soc", chunk: dispatchSOC},
+		{name: "forwarder cac storer rejects", chunk: func(*testing.T) swarm.Chunk { return testingc.FixtureChunk("7000") }, storerStampErr: errStamp},
+		{name: "forwarder soc storer rejects", chunk: dispatchSOC, storerStampErr: errStamp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			storer := newDispatchNode(t, addr, 0, tc.storerStampErr, nil)
+			recorder := streamtest.New(streamtest.WithProtocols(storer.ps.Protocol()), streamtest.WithBaseAddr(forwarderAddr))
+			forwarder := newDispatchNode(t, forwarderAddr, swarm.MaxPO, nil, recorder, mock.WithClosestPeer(addr))
+
+			ch := tc.chunk(t)
+			receipt := forwarder.deliver(t, forwarderAddr, ch)
+
+			wantStorer := 1
+			if tc.storerStampErr != nil {
+				wantStorer = 0
+				if receipt.Err == "" {
+					t.Fatal("want receipt error")
+				}
+			} else if receipt.Err != "" {
+				t.Fatal(receipt.Err)
+			}
+
+			wantDispatches(t, forwarder.unwraps, 0)
+			wantDispatches(t, forwarder.gsocs, 0)
+			if len(forwarder.storer.chunksPut) != 0 {
+				t.Fatal("chunk stored on forwarder")
+			}
+
+			if cac.Valid(ch) {
+				wantDispatches(t, storer.unwraps, wantStorer)
+			} else {
+				wantDispatches(t, storer.gsocs, wantStorer)
+			}
+		})
+	}
 }

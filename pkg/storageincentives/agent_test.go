@@ -618,7 +618,7 @@ func createService(
 	return storageincentives.New(
 		addr, common.Address{},
 		backend,
-		contract,
+		redistribution.Single(contract),
 		postageContract,
 		stakingContract,
 		reserve,
