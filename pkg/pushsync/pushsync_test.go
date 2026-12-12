@@ -42,6 +42,7 @@ import (
 const (
 	fixedPrice                  = uint64(10)
 	pushNextClosestSpinlockWait = 5 * time.Second
+	maxDoubling                 = 1 // highest reserve capacity doubling of a node
 )
 
 var blockHash = common.HexToHash("0x1")
@@ -269,6 +270,323 @@ func TestShallowReceipt(t *testing.T) {
 
 	// this intercepts the incoming receipt message
 	waitOnRecordAndTest(t, closestPeer, recorder, chunk.Address(), nil)
+}
+
+// TestToleratedReceipt verifies the result for each kind of receipt: valid for
+// the receipt check, shallow and tolerated as a last resort, or shallow.
+func TestToleratedReceipt(t *testing.T) {
+	t.Parallel()
+
+	key, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := crypto.NewDefaultSigner(key)
+
+	pubKey, err := signer.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storer, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origin := swarm.RandAddress(t)
+
+	type result int
+	const (
+		valid     result = iota + 1 // passes the receipt check
+		tolerated                   // shallow, accepted as a last resort
+		shallow                     // shallow, not accepted
+	)
+
+	for _, tc := range []struct {
+		name         string
+		originRadius uint8
+		doubling     uint8  // reserve capacity doubling of the origin
+		po           uint8  // proximity of the storer to the chunk
+		storerRadius uint32 // storage radius in the receipt
+		want         result
+	}{
+		// origin without doubling at radius 3
+		{name: "storer on the radius", originRadius: 3, doubling: 0, po: 3, storerRadius: 3, want: valid},
+		{name: "storer with doubling one below the radius", originRadius: 3, doubling: 0, po: 2, storerRadius: 2, want: tolerated},
+		{name: "storer two below the radius", originRadius: 3, doubling: 0, po: 1, storerRadius: 1, want: shallow},
+		{name: "storer outside of its own radius", originRadius: 3, doubling: 0, po: 2, storerRadius: 3, want: shallow},
+		{name: "storer reports radius zero, one below the radius", originRadius: 3, doubling: 0, po: 2, storerRadius: 0, want: tolerated},
+		{name: "storer reports radius zero, two below the radius", originRadius: 3, doubling: 0, po: 1, storerRadius: 0, want: shallow},
+
+		// origin with doubling at radius 2, the same committed depth
+		{name: "origin with doubling, storer on the radius", originRadius: 2, doubling: 1, po: 2, storerRadius: 2, want: valid},
+		{name: "origin with doubling, storer one below the radius", originRadius: 2, doubling: 1, po: 1, storerRadius: 1, want: shallow},
+
+		// origin with doubling at radius 3: known limitation, its radius did not go down yet
+		{name: "origin with doubling at radius 3, storer on the radius", originRadius: 3, doubling: 1, po: 3, storerRadius: 3, want: valid},
+		{name: "origin with doubling at radius 3, storer one below the radius", originRadius: 3, doubling: 1, po: 2, storerRadius: 2, want: shallow},
+
+		// radius zero and one
+		{name: "radius zero", originRadius: 0, doubling: 0, po: 0, storerRadius: 0, want: valid},
+		{name: "radius zero, storer outside of its own radius", originRadius: 0, doubling: 0, po: 0, storerRadius: 1, want: shallow},
+		{name: "radius one, storer with doubling at radius zero", originRadius: 1, doubling: 0, po: 0, storerRadius: 0, want: tolerated},
+
+		// limits: the proximity is at most swarm.MaxPO, the radius in the receipt is a uint32 from the peer
+		{name: "highest proximity", originRadius: swarm.MaxPO, doubling: 0, po: swarm.MaxPO, storerRadius: uint32(swarm.MaxPO), want: valid},
+		{name: "storer radius one above the highest proximity", originRadius: 0, doubling: 0, po: swarm.MaxPO, storerRadius: uint32(swarm.MaxPO) + 1, want: shallow},
+		{name: "storer radius 256, zero as uint8", originRadius: 0, doubling: 0, po: 0, storerRadius: 256, want: shallow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			addr := swarm.RandAddressAt(t, storer, int(tc.po))
+			signature, err := signer.Sign(addr.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := &pb.Receipt{
+				Address:       addr.Bytes(),
+				Signature:     signature,
+				Nonce:         blockHash.Bytes(),
+				StorageRadius: tc.storerRadius,
+			}
+
+			ps, _ := createPushSyncNodeWithDoubling(t, origin, defaultPrices, nil, nil, nil, tc.originRadius, tc.doubling, maxDoubling)
+
+			var wantErr error
+			if tc.want != valid {
+				wantErr = pushsync.ErrShallowReceipt
+			}
+			if err := ps.CheckReceipt(receipt); !errors.Is(err, wantErr) {
+				t.Fatalf("receipt check: got %v, want %v", err, wantErr)
+			}
+
+			// a valid receipt is inside the tolerated range as well
+			wantTolerated := tc.want != shallow
+			if got := ps.Tolerated(receipt, tc.po, tc.originRadius); got != wantTolerated {
+				t.Fatalf("tolerated: got %v, want %v", got, wantTolerated)
+			}
+		})
+	}
+}
+
+// TestToleratedReceiptCommittedDepth verifies that origins at the same
+// committed depth, with and without doubling, tolerate the same proximities.
+func TestToleratedReceiptCommittedDepth(t *testing.T) {
+	t.Parallel()
+
+	const (
+		committedDepth  = 3
+		lowestProximity = committedDepth - maxDoubling
+	)
+
+	for _, tc := range []struct {
+		name     string
+		doubling uint8
+	}{
+		{name: "origin without doubling", doubling: 0},
+		{name: "origin with doubling", doubling: maxDoubling},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			radius := committedDepth - tc.doubling
+
+			ps, _ := createPushSyncNodeWithDoubling(t, swarm.RandAddress(t), defaultPrices, nil, nil, nil, radius, tc.doubling, maxDoubling)
+
+			// the storer reports radius 0, so only the committed depth limits the proximity
+			receipt := &pb.Receipt{StorageRadius: 0}
+
+			for po := uint8(0); po <= swarm.MaxPO; po++ {
+				want := po >= lowestProximity
+				if got := ps.Tolerated(receipt, po, radius); got != want {
+					t.Fatalf("proximity %d: got %v, want %v", po, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestDoublingStorerReceipt verifies a push to a doubling storer when no other
+// peer stores the chunk: an origin without doubling accepts the receipt, an
+// origin with doubling accepts it only at the radius of the storer.
+func TestDoublingStorerReceipt(t *testing.T) {
+	t.Parallel()
+
+	const storerRadius = 2 // one doubling
+
+	for _, tc := range []struct {
+		name         string
+		originRadius uint8
+		doubling     uint8 // reserve capacity doubling of the origin
+		originPO     int   // proximity of the origin to the chunk
+		wantErr      error
+	}{
+		{name: "origin without doubling", originRadius: 3, doubling: 0},
+		{name: "origin with doubling at radius 2", originRadius: 2, doubling: 1},
+		// known limitation: the radius of the origin did not go down yet
+		{name: "origin with doubling at radius 3", originRadius: 3, doubling: 1, wantErr: pushsync.ErrShallowReceipt},
+		// an origin inside the neighborhood does not store the chunk itself
+		{name: "origin without doubling inside the neighborhood", originRadius: 3, doubling: 0, originPO: 3},
+		{name: "origin with doubling at radius 3 inside the neighborhood", originRadius: 3, doubling: 1, originPO: 3, wantErr: pushsync.ErrShallowReceipt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			key, err := crypto.GenerateSecp256k1Key()
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer := crypto.NewDefaultSigner(key)
+
+			pubKey, err := signer.PublicKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			storer, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// a chunk of the sister neighborhood of the storer
+			chunk := validChunkAtPO(t, storer, storerRadius)
+
+			origin := swarm.RandAddressAt(t, chunk.Address(), tc.originPO)
+
+			psStorer, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, signer, storerRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+
+			recorder := streamtest.New(streamtest.WithProtocols(psStorer.Protocol()), streamtest.WithBaseAddr(origin))
+
+			psOrigin, _ := createPushSyncNodeWithDoubling(t, origin, defaultPrices, recorder, nil, nil, tc.originRadius, tc.doubling, maxDoubling, mock.WithClosestPeer(storer))
+
+			receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+
+			if !chunk.Address().Equal(receipt.Address) {
+				t.Fatal("invalid receipt")
+			}
+		})
+	}
+}
+
+// TestToleratedReceiptLastResort verifies that a valid receipt wins over a
+// tolerated one that arrived first.
+func TestToleratedReceiptLastResort(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, testToleratedReceiptLastResort)
+}
+
+func testToleratedReceiptLastResort(t *testing.T) {
+	const (
+		originRadius   = 3
+		doublingRadius = 2 // one doubling
+	)
+
+	key, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := crypto.NewDefaultSigner(key)
+	pubKey, err := signer.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	storer, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chunk := testingc.GenerateValidRandomChunkAt(t, storer, originRadius)
+
+	// The doubling peer is the closest by address, so it is pushed to first.
+	// Its receipts are signed one proximity order below the origin's radius.
+	doublingBytes := chunk.Address().Clone().Bytes()
+	doublingBytes[3] ^= 0x01 // po 31
+	doublingPeer := swarm.NewAddress(doublingBytes)
+	originBytes := chunk.Address().Clone().Bytes()
+	originBytes[0] ^= 0x80 // po 0
+	origin := swarm.NewAddress(originBytes)
+
+	psDoubling, _ := createPushSyncNodeWithRadius(t, doublingPeer, defaultPrices, nil, nil, signerAtPO(t, chunk.Address(), doublingRadius), doublingRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+	psStorer, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, signer, originRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+
+	// the storer answers after the origin has handled the tolerated receipt
+	recorder := streamtest.New(
+		streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+			doublingPeer.String(): psDoubling.Protocol(),
+			storer.String():       delayedProtocol(psStorer.Protocol(), time.Second),
+		}),
+		streamtest.WithBaseAddr(origin),
+	)
+	psOrigin, _ := createPushSyncNodeWithDoubling(t, origin, defaultPrices, recorder, nil, nil, originRadius, 0, maxDoubling, mock.WithPeers(doublingPeer, storer))
+
+	receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
+	if err != nil {
+		t.Fatalf("got %v, want a valid receipt", err)
+	}
+
+	pub, err := crypto.Recover(receipt.Signature, receipt.Address.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedBy, err := crypto.NewOverlayAddress(*pub, 1, receipt.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !signedBy.Equal(storer) {
+		t.Fatalf("receipt signed by %s, want the storer %s inside the neighborhood", signedBy, storer)
+	}
+
+	// both peers were pushed to
+	waitOnRecordAndTest(t, doublingPeer, recorder, chunk.Address(), chunk.Data())
+	waitOnRecordAndTest(t, storer, recorder, chunk.Address(), chunk.Data())
+}
+
+// TestToleratedReceiptInStorerRadius verifies that the tolerated receipt ends
+// the push when another shallow receipt has a higher proximity but is outside
+// the radius of its storer.
+func TestToleratedReceiptInStorerRadius(t *testing.T) {
+	t.Parallel()
+
+	const (
+		originRadius   = 3
+		doublingRadius = 2 // one doubling
+		outsideRadius  = 4 // above the proximity of the receipt
+	)
+
+	chunk := testingc.GenerateTestRandomChunk()
+	origin := swarm.RandAddressAt(t, chunk.Address(), 0)
+
+	// Each peer is near the chunk by address, so it stores the chunk. The
+	// proximity of a receipt is the proximity of its signer.
+	doublingPeer := swarm.RandAddressAt(t, chunk.Address(), 10)
+	outsidePeer := swarm.RandAddressAt(t, chunk.Address(), 11)
+
+	// proximity 2, storage radius 2: shallow, tolerated
+	psDoubling, _ := createPushSyncNodeWithRadius(t, doublingPeer, defaultPrices, nil, nil, signerAtPO(t, chunk.Address(), doublingRadius), doublingRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+	// proximity 3, storage radius 4: shallow, outside the radius of its storer
+	psOutside, _ := createPushSyncNodeWithRadius(t, outsidePeer, defaultPrices, nil, nil, signerAtPO(t, chunk.Address(), originRadius), outsideRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
+
+	recorder := streamtest.New(
+		streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+			doublingPeer.String(): psDoubling.Protocol(),
+			outsidePeer.String():  psOutside.Protocol(),
+		}),
+		streamtest.WithBaseAddr(origin),
+	)
+	psOrigin, _ := createPushSyncNodeWithDoubling(t, origin, defaultPrices, recorder, nil, nil, originRadius, 0, maxDoubling, mock.WithPeers(doublingPeer, outsidePeer))
+
+	receipt, err := psOrigin.PushChunkToClosest(context.Background(), chunk)
+	if err != nil {
+		t.Fatalf("got %v, want the tolerated receipt", err)
+	}
+	if po := receiptPO(t, receipt); po != doublingRadius {
+		t.Fatalf("got the receipt at proximity %d, want %d", po, doublingRadius)
+	}
 }
 
 // TestShallowReceiptThenValid verifies that a shallow receipt from one peer
@@ -1361,6 +1679,22 @@ func createPushSyncNodeWithRadius(
 	mockOpts ...mock.Option,
 ) (*pushsync.PushSync, *testStorer) {
 	t.Helper()
+	return createPushSyncNodeWithDoubling(t, addr, prices, recorder, unwrap, signer, radius, 0, 0, mockOpts...)
+}
+
+func createPushSyncNodeWithDoubling(
+	t *testing.T,
+	addr swarm.Address,
+	prices pricerParameters,
+	recorder *streamtest.Recorder,
+	unwrap func(swarm.Chunk),
+	signer crypto.Signer,
+	radius uint8,
+	doubling uint8,
+	maxDoubling uint8,
+	mockOpts ...mock.Option,
+) (*pushsync.PushSync, *testStorer) {
+	t.Helper()
 	storer := &testStorer{
 		chunksPut:      make(map[string]swarm.Chunk),
 		chunksReported: make(map[string]int),
@@ -1380,7 +1714,7 @@ func createPushSyncNodeWithRadius(
 
 	radiusFunc := func() (uint8, error) { return radius, nil }
 
-	ps := pushsync.New(addr, 1, blockHash.Bytes(), recorderDisconnecter, storer, radiusFunc, mockTopology, true, unwrap, func(*soc.SOC) {}, validStamp, log.Noop, accountingmock.NewAccounting(), mockPricer, signer, nil, stabilmock.NewSubscriber(true))
+	ps := pushsync.New(addr, 1, blockHash.Bytes(), recorderDisconnecter, storer, radiusFunc, mockTopology, true, unwrap, func(*soc.SOC) {}, validStamp, log.Noop, accountingmock.NewAccounting(), mockPricer, signer, nil, stabilmock.NewSubscriber(true), doubling, maxDoubling)
 	t.Cleanup(func() { ps.Close() })
 
 	return ps, storer
@@ -1421,7 +1755,7 @@ func createPushSyncNodeWithAccounting(
 
 	radiusFunc := func() (uint8, error) { return 0, nil }
 
-	ps := pushsync.New(addr, 1, blockHash.Bytes(), recorderDisconnecter, storer, radiusFunc, mockTopology, true, unwrap, gsocListener, validStamp, logger, acct, mockPricer, signer, nil, stabilmock.NewSubscriber(true))
+	ps := pushsync.New(addr, 1, blockHash.Bytes(), recorderDisconnecter, storer, radiusFunc, mockTopology, true, unwrap, gsocListener, validStamp, logger, acct, mockPricer, signer, nil, stabilmock.NewSubscriber(true), 0, 0)
 	t.Cleanup(func() { ps.Close() })
 
 	return ps, storer
@@ -1481,6 +1815,61 @@ func chanFunc(c chan<- struct{}) func(swarm.Chunk) {
 	return func(_ swarm.Chunk) {
 		c <- struct{}{}
 	}
+}
+
+// validChunkAtPO returns a valid chunk at exactly proximity order po (at
+// least 1) to the address.
+func validChunkAtPO(t *testing.T, addr swarm.Address, po uint8) swarm.Chunk {
+	t.Helper()
+
+	for {
+		// GenerateValidRandomChunkAt returns a chunk above the given order
+		chunk := testingc.GenerateValidRandomChunkAt(t, addr, int(po)-1)
+		if swarm.Proximity(chunk.Address().Bytes(), addr.Bytes()) == po {
+			return chunk
+		}
+	}
+}
+
+// signerAtPO returns a signer whose overlay is at exactly proximity order po
+// to the address.
+func signerAtPO(t *testing.T, addr swarm.Address, po uint8) crypto.Signer {
+	t.Helper()
+
+	for {
+		key, err := crypto.GenerateSecp256k1Key()
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer := crypto.NewDefaultSigner(key)
+		pubKey, err := signer.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		overlay, err := crypto.NewOverlayAddress(*pubKey, 1, blockHash.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if swarm.Proximity(overlay.Bytes(), addr.Bytes()) == po {
+			return signer
+		}
+	}
+}
+
+// receiptPO returns the proximity order to the chunk of the storer that signed
+// the receipt.
+func receiptPO(t *testing.T, receipt *pushsync.Receipt) uint8 {
+	t.Helper()
+
+	pubKey, err := crypto.Recover(receipt.Signature, receipt.Address.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storer, err := crypto.NewOverlayAddress(*pubKey, 1, receipt.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return swarm.Proximity(storer.Bytes(), receipt.Address.Bytes())
 }
 
 // shallowSigner returns a signer whose overlay is outside the neighborhood of
@@ -1684,6 +2073,7 @@ func newDispatchNode(t *testing.T, addr swarm.Address, radius uint8, stampErr er
 		crypto.NewDefaultSigner(key),
 		nil,
 		stabilmock.NewSubscriber(true),
+		0, 0,
 	)
 	t.Cleanup(func() { n.ps.Close() })
 
