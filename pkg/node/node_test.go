@@ -7,9 +7,14 @@ package node_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/api"
@@ -223,25 +228,125 @@ func (c *orderedCloser) Close() error {
 	return c.err
 }
 
+// orderedServer is an API server that records its calls in order.
+type orderedServer struct {
+	order       *[]string
+	shutdownErr error
+}
+
+func (s *orderedServer) Shutdown(context.Context) error {
+	*s.order = append(*s.order, "server shutdown")
+	return s.shutdownErr
+}
+
+func (s *orderedServer) Close() error {
+	*s.order = append(*s.order, "server close")
+	return nil
+}
+
 // Shutdown must close the API service, not only its http.Server: hijacked
 // websocket connections outlive the server, and only the service tells their
-// handlers to send a close frame and return.
+// handlers to send a close frame and return. The server then shuts down
+// gracefully, without being closed first.
 func TestShutdownClosesAPIService(t *testing.T) {
 	t.Parallel()
 
 	var order []string
-	server := &orderedCloser{name: "server", order: &order}
+	server := &orderedServer{order: &order}
 	service := &orderedCloser{name: "service", order: &order, err: errors.New("open websockets")}
 
 	err := node.NewTestBeeWithAPI(server, service).Shutdown()
 
-	// The server stops accepting connections before the service closes the
-	// websockets that are already open.
-	if want := []string{"server", "service"}; !slices.Equal(order, want) {
-		t.Fatalf("closed %v, want %v", order, want)
+	if want := []string{"service", "server shutdown"}; !slices.Equal(order, want) {
+		t.Fatalf("called %v, want %v", order, want)
 	}
 	if err == nil || !strings.Contains(err.Error(), "api service: open websockets") {
 		t.Fatalf("expected the api service close error in the shutdown error, got %v", err)
+	}
+}
+
+// When requests are still running at the end of the graceful shutdown
+// timeout, Shutdown closes their connections and reports the timeout.
+func TestShutdownClosesAPIServerAfterTimeout(t *testing.T) {
+	t.Parallel()
+
+	var order []string
+	server := &orderedServer{order: &order, shutdownErr: context.DeadlineExceeded}
+	service := &orderedCloser{name: "service", order: &order}
+
+	err := node.NewTestBeeWithAPI(server, service).Shutdown()
+
+	if want := []string{"service", "server shutdown", "server close"}; !slices.Equal(order, want) {
+		t.Fatalf("called %v, want %v", order, want)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "api server") {
+		t.Fatalf("expected the api server timeout in the shutdown error, got %v", err)
+	}
+}
+
+// signalCloser closes closed when it is closed.
+type signalCloser struct {
+	closed chan struct{}
+}
+
+func (c *signalCloser) Close() error {
+	close(c.closed)
+	return nil
+}
+
+// A response that is still being written when the node shuts down, such as a
+// download, must be sent in full and not cut off.
+func TestShutdownLetsAPIRequestsFinish(t *testing.T) {
+	t.Parallel()
+
+	const half = "first half,"
+	const rest = "second half"
+
+	shuttingDown := &signalCloser{closed: make(chan struct{})}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(half+rest)))
+		_, _ = w.Write([]byte(half))
+		w.(http.Flusher).Flush()
+		<-shuttingDown.closed
+		_, _ = w.Write([]byte(rest))
+	})
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(listener) }()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	// The first half is read before the shutdown starts, so the request is
+	// in progress when it does.
+	buf := make([]byte, len(half))
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
+		t.Fatal(err)
+	}
+
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- node.NewTestBeeWithAPI(server, shuttingDown).Shutdown() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("response cut off by shutdown: %v", err)
+	}
+	if string(body) != rest {
+		t.Fatalf("got body rest %q, want %q", body, rest)
+	}
+	if err := <-shutdownErr; err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 }
 
