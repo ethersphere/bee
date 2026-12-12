@@ -258,6 +258,89 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 			}
 		})
 
+		t.Run("single chunk", func(t *testing.T) {
+			t.Parallel()
+
+			receipt := &pushsync.Receipt{Signature: []byte{1}, Nonce: []byte{2}, StorageRadius: 3}
+			tests := []struct {
+				name    string
+				reply   func(op *pusher.Op) error
+				want    storer.DirectUploadResult
+				wantErr error
+			}{
+				{
+					name: "receipt after a shallow receipt",
+					reply: func() func(op *pusher.Op) error {
+						shallow := true
+						return func(op *pusher.Op) error {
+							if shallow {
+								shallow = false
+								op.Receipt = &pushsync.Receipt{}
+								return pushsync.ErrShallowReceipt
+							}
+							op.Receipt = receipt
+							return nil
+						}
+					}(),
+					want: storer.DirectUploadResult{Receipt: receipt},
+				},
+				{
+					name:  "stored by the node",
+					reply: func(op *pusher.Op) error { op.Stored = true; return nil },
+					want:  storer.DirectUploadResult{Stored: true},
+				},
+				{
+					name:    "could not sync",
+					reply:   func(*pusher.Op) error { return pusher.ErrCouldNotSync },
+					wantErr: pusher.ErrCouldNotSync,
+				},
+			}
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+
+					chunk := chunktesting.GenerateTestRandomChunk()
+					lstore, err := newStorer(nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					go func() {
+						for op := range lstore.PusherFeed() {
+							if !op.Chunk.Equal(chunk) || !op.Direct {
+								op.Err <- fmt.Errorf("unexpected push of %s (direct %t)", op.Chunk.Address(), op.Direct)
+								continue
+							}
+							op.Err <- tc.reply(op)
+						}
+					}()
+
+					got, err := lstore.DirectUploadChunk(context.Background(), chunk)
+					if !errors.Is(err, tc.wantErr) {
+						t.Fatalf("got error %v, want %v", err, tc.wantErr)
+					}
+					if got.Receipt != tc.want.Receipt || got.Stored != tc.want.Stored {
+						t.Fatalf("got %+v, want %+v", got, tc.want)
+					}
+				})
+			}
+
+			t.Run("canceled", func(t *testing.T) {
+				t.Parallel()
+
+				lstore, err := newStorer(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				// Nobody reads the pusher feed: the call must not block.
+				_, err = lstore.DirectUploadChunk(ctx, chunktesting.GenerateTestRandomChunk())
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("got %v, want %v", err, context.Canceled)
+				}
+			})
+		})
+
 		t.Run("download", func(t *testing.T) {
 			t.Parallel()
 

@@ -1,0 +1,302 @@
+// Copyright 2026 The Swarm Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package node
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/ethersphere/bee/v2/pkg/cac"
+	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/pusher"
+	"github.com/ethersphere/bee/v2/pkg/pushsync"
+	"github.com/ethersphere/bee/v2/pkg/soc"
+	"github.com/ethersphere/bee/v2/pkg/storage"
+	"github.com/ethersphere/bee/v2/pkg/storer"
+	"github.com/ethersphere/bee/v2/pkg/swarm"
+	"github.com/ethersphere/bee/v2/pkg/topology"
+)
+
+// RPCService is the node's in-process service for programs that embed it,
+// such as the envelope. They receive it through Bee.RPCService after the node
+// has started and call it directly, without going over the HTTP API.
+//
+// The chunk methods follow the Chunk RPC SWIP: RetrieveChunk and UploadChunk,
+// an upload receipt, and errors that carry a ChunkErrorCode.
+type RPCService interface {
+	// RetrieveChunk returns the chunk with the given address, from the local
+	// store or, if it isn't there, from the network. With noCache, a chunk
+	// fetched from the network is not kept in the local cache.
+	RetrieveChunk(ctx context.Context, addr swarm.Address, noCache bool) (swarm.Chunk, error)
+
+	// UploadChunk pushes a chunk that the caller has already stamped. data is
+	// the chunk data (span and payload for a CAC; id, signature, span and
+	// payload for a SOC) and must be valid for addr. stamp is the serialized
+	// postage stamp, which must be valid for addr and a batch the node knows.
+	// It returns once a storer within its storage radius has taken the chunk.
+	UploadChunk(ctx context.Context, addr swarm.Address, data, stamp []byte) (*UploadReceipt, error)
+}
+
+// UploadReceipt is the proof that a storer took custody of an uploaded chunk.
+type UploadReceipt struct {
+	// Address is the address of the chunk.
+	Address swarm.Address
+	// Storer is the overlay address of the storer, recovered from Signature.
+	Storer swarm.Address
+	// Signature is the storer's signature over Address.
+	Signature []byte
+	// Nonce is the storer's overlay nonce.
+	Nonce []byte
+	// StorageRadius is the storage radius the storer reported.
+	StorageRadius uint8
+}
+
+// ChunkErrorCode classifies a failed chunk operation, as in the SWIP.
+type ChunkErrorCode int
+
+const (
+	// ChunkErrorNotFound means the responsible peers were asked and none had
+	// the chunk. The caller may retry later.
+	ChunkErrorNotFound ChunkErrorCode = iota + 1
+	// ChunkErrorUnavailable means no usable peer, or postage not yet synced.
+	// The caller may retry later.
+	ChunkErrorUnavailable
+	// ChunkErrorInvalid means a bad address, data or stamp, or an unusable
+	// batch. The caller must not retry unchanged.
+	ChunkErrorInvalid
+	// ChunkErrorBusy means the node is over capacity. The caller should retry
+	// with back-off.
+	ChunkErrorBusy
+	// ChunkErrorInternal is anything else, timeouts included. The caller may
+	// retry.
+	ChunkErrorInternal
+)
+
+func (c ChunkErrorCode) String() string {
+	switch c {
+	case ChunkErrorNotFound:
+		return "not found"
+	case ChunkErrorUnavailable:
+		return "unavailable"
+	case ChunkErrorInvalid:
+		return "invalid"
+	case ChunkErrorBusy:
+		return "busy"
+	default:
+		return "internal"
+	}
+}
+
+// ChunkError is the error of a failed chunk operation. Err is the cause; it
+// stays reachable through errors.Is and errors.As.
+type ChunkError struct {
+	Address swarm.Address
+	Code    ChunkErrorCode
+	Err     error
+}
+
+func (e *ChunkError) Error() string {
+	return fmt.Sprintf("chunk %s: %s: %v", e.Address, e.Code, e.Err)
+}
+
+func (e *ChunkError) Unwrap() error { return e.Err }
+
+var (
+	// ErrChunkInvalidAddress is the cause of an invalid chunk address.
+	ErrChunkInvalidAddress = errors.New("rpc: invalid chunk address")
+	// ErrChunkInvalidData is the cause of chunk data that is not a valid CAC
+	// or SOC for the address.
+	ErrChunkInvalidData = errors.New("rpc: invalid chunk data")
+	// ErrChunkNotPushed is the cause of an upload that the pusher ended
+	// without a receipt and without storing the chunk.
+	ErrChunkNotPushed = errors.New("rpc: chunk not pushed")
+)
+
+// rpcGetter returns the chunk getter to use, with or without caching.
+type rpcGetter func(cache bool) storage.Getter
+
+// rpcPusher pushes a stamped chunk to the network and reports the result.
+type rpcPusher interface {
+	DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
+}
+
+// rpcBatches looks up the batches the node knows.
+type rpcBatches interface {
+	Get(id []byte) (*postage.Batch, error)
+}
+
+// rpcSelf is what the service needs of the node to sign a receipt for a
+// chunk the node stores itself, in the same form pushsync storers use.
+type rpcSelf struct {
+	signer    crypto.Signer
+	nonce     []byte
+	networkID uint64
+	radius    func() uint8
+}
+
+type rpcService struct {
+	download rpcGetter
+	pusher   rpcPusher
+	batches  rpcBatches
+	self     rpcSelf
+}
+
+var _ RPCService = (*rpcService)(nil)
+
+func newRPCService(download rpcGetter, pusher rpcPusher, batches rpcBatches, self rpcSelf) *rpcService {
+	return &rpcService{download: download, pusher: pusher, batches: batches, self: self}
+}
+
+func (r *rpcService) RetrieveChunk(ctx context.Context, addr swarm.Address, noCache bool) (swarm.Chunk, error) {
+	if !addr.IsValidNonEmpty() {
+		return nil, &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: ErrChunkInvalidAddress}
+	}
+	ch, err := r.download(!noCache).Get(ctx, addr)
+	if err != nil {
+		return nil, &ChunkError{Address: addr, Code: retrieveErrorCode(err), Err: err}
+	}
+	return ch, nil
+}
+
+func (r *rpcService) UploadChunk(ctx context.Context, addr swarm.Address, data, stampBytes []byte) (*UploadReceipt, error) {
+	invalid := func(err error) error {
+		return &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: err}
+	}
+	if !addr.IsValidNonEmpty() {
+		return nil, invalid(ErrChunkInvalidAddress)
+	}
+	ch, err := chunkFor(addr, data)
+	if err != nil {
+		return nil, invalid(err)
+	}
+
+	stamp := new(postage.Stamp)
+	if err := stamp.UnmarshalBinary(stampBytes); err != nil {
+		return nil, invalid(fmt.Errorf("unmarshal stamp: %w", err))
+	}
+	batch, err := r.batches.Get(stamp.BatchID())
+	if err != nil {
+		// An unknown batch, or a node without a chain backend, which knows no
+		// batches at all.
+		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, postage.ErrChainDisabled) {
+			return nil, invalid(fmt.Errorf("get batch: %w", err))
+		}
+		return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: fmt.Errorf("get batch: %w", err)}
+	}
+	// The signer first, as bee's POST /chunks checks it, then the bucket and
+	// index too, so a stamp the network would reject is not pushed.
+	signer, err := postage.RecoverBatchOwner(addr, stamp)
+	if err != nil {
+		return nil, invalid(fmt.Errorf("stamp: %w", err))
+	}
+	if !bytes.Equal(signer, batch.Owner) {
+		return nil, invalid(fmt.Errorf("stamp: %w", postage.ErrOwnerMismatch))
+	}
+	if err := stamp.Valid(addr, batch.Owner, batch.Depth, batch.BucketDepth, batch.Immutable); err != nil {
+		return nil, invalid(fmt.Errorf("stamp: %w", err))
+	}
+
+	res, err := r.pusher.DirectUploadChunk(ctx, ch.WithStamp(stamp))
+	if err != nil {
+		return nil, &ChunkError{Address: addr, Code: uploadErrorCode(err), Err: err}
+	}
+	switch {
+	case res.Receipt != nil:
+		receipt, err := r.receipt(res.Receipt)
+		if err != nil {
+			return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: err}
+		}
+		return receipt, nil
+	case res.Stored:
+		receipt, err := r.selfReceipt(addr)
+		if err != nil {
+			return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: err}
+		}
+		return receipt, nil
+	default:
+		// The pusher skips a chunk whose batch has gone since the check
+		// above, and reports no error.
+		return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: ErrChunkNotPushed}
+	}
+}
+
+// chunkFor returns the chunk with data at addr: a CAC if data hashes to addr,
+// otherwise a valid SOC at addr.
+func chunkFor(addr swarm.Address, data []byte) (swarm.Chunk, error) {
+	if len(data) < swarm.SpanSize || len(data) > swarm.SocMaxChunkSize {
+		return nil, ErrChunkInvalidData
+	}
+	if ch, err := cac.NewWithDataSpan(data); err == nil && ch.Address().Equal(addr) {
+		return ch, nil
+	}
+	ch := swarm.NewChunk(addr, data)
+	if !soc.Valid(ch) {
+		return nil, ErrChunkInvalidData
+	}
+	return ch, nil
+}
+
+// receipt turns a storer's receipt into an UploadReceipt, recovering the
+// storer's overlay from the signature.
+func (r *rpcService) receipt(rc *pushsync.Receipt) (*UploadReceipt, error) {
+	pub, err := crypto.Recover(rc.Signature, rc.Address.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("recover receipt signer: %w", err)
+	}
+	storerAddr, err := crypto.NewOverlayAddress(*pub, r.self.networkID, rc.Nonce)
+	if err != nil {
+		return nil, fmt.Errorf("receipt storer overlay: %w", err)
+	}
+	return &UploadReceipt{
+		Address:       rc.Address,
+		Storer:        storerAddr,
+		Signature:     rc.Signature,
+		Nonce:         rc.Nonce,
+		StorageRadius: rc.StorageRadius,
+	}, nil
+}
+
+// selfReceipt signs a receipt for a chunk the node stored itself, as a
+// pushsync storer signs one, so callers verify both the same way.
+func (r *rpcService) selfReceipt(addr swarm.Address) (*UploadReceipt, error) {
+	sig, err := r.self.signer.Sign(addr.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("sign receipt: %w", err)
+	}
+	return r.receipt(&pushsync.Receipt{
+		Address:       addr,
+		Signature:     sig,
+		Nonce:         r.self.nonce,
+		StorageRadius: r.self.radius(),
+	})
+}
+
+// retrieveErrorCode maps a retrieval error to its SWIP code. NOT_FOUND and
+// UNAVAILABLE follow bee's GET /chunks: 404 and 503.
+func retrieveErrorCode(err error) ChunkErrorCode {
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return ChunkErrorNotFound
+	case errors.Is(err, topology.ErrNotFound):
+		return ChunkErrorUnavailable
+	default:
+		return ChunkErrorInternal
+	}
+}
+
+// uploadErrorCode maps a push error to its SWIP code.
+func uploadErrorCode(err error) ChunkErrorCode {
+	switch {
+	case errors.Is(err, postage.ErrNotUsable), errors.Is(err, postage.ErrNotFound):
+		return ChunkErrorInvalid
+	case errors.Is(err, pusher.ErrCouldNotSync), errors.Is(err, topology.ErrNotFound):
+		return ChunkErrorUnavailable
+	default:
+		return ChunkErrorInternal
+	}
+}

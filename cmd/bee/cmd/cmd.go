@@ -5,6 +5,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/transaction/wrapped"
 	p2pforge "github.com/ipshipyard/p2p-forge/client"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
@@ -191,6 +193,10 @@ type command struct {
 	cfgFile          string
 	homeDir          string
 	isWindowsService bool
+	extraCommands    []*cobra.Command
+	commandFlags     map[string][]func(*pflag.FlagSet)
+	postNodeStart    func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error
+	rootName         string
 }
 
 type option func(*command)
@@ -210,6 +216,9 @@ func newCommand(opts ...option) (c *command, err error) {
 
 	for _, o := range opts {
 		o(c)
+	}
+	if c.rootName != "" {
+		c.root.Use = c.rootName
 	}
 	if c.passwordReader == nil {
 		c.passwordReader = new(stdInPasswordReader)
@@ -246,6 +255,19 @@ func newCommand(opts ...option) (c *command, err error) {
 
 	if err := c.initConfigurateOptionsCmd(); err != nil {
 		return nil, err
+	}
+
+	for _, ec := range c.extraCommands {
+		c.root.AddCommand(ec)
+	}
+	for name, registers := range c.commandFlags {
+		for _, sub := range c.root.Commands() {
+			if sub.Name() == name {
+				for _, register := range registers {
+					register(sub.Flags())
+				}
+			}
+		}
 	}
 
 	return c, nil
@@ -553,3 +575,85 @@ func (c *command) CheckUnknownParams(cmd *cobra.Command, args []string) error {
 
 	return nil
 }
+
+// Command is the exported alias of the internal command type, allowing
+// external programs to embed and extend the bee CLI.
+type Command = command
+
+// Option configures a Command during construction.
+type Option = option
+
+// PasswordReader reads a password (exported for embedders/tests).
+type PasswordReader = passwordReader
+
+// NewCommand builds the bee command tree with the given options.
+func NewCommand(opts ...Option) (*Command, error) {
+	return newCommand(opts...)
+}
+
+// Root returns the root cobra command (for inspection/embedding).
+func (c *command) Root() *cobra.Command {
+	return c.root
+}
+
+// WithExtraCommands mounts additional top-level commands onto the root.
+func WithExtraCommands(cmds ...*cobra.Command) Option {
+	return func(c *command) {
+		c.extraCommands = append(c.extraCommands, cmds...)
+	}
+}
+
+// WithCommandFlags registers extra flags onto an existing command (e.g.
+// "start"). Multiple registrations for the same command compose (all are applied).
+// The flags become Viper-bound and pass the unknown-params guard.
+// Only top-level commands are matched by name; if commandName matches no
+// top-level command the registration is silently ignored.
+func WithCommandFlags(commandName string, register func(*pflag.FlagSet)) Option {
+	return func(c *command) {
+		if c.commandFlags == nil {
+			c.commandFlags = make(map[string][]func(*pflag.FlagSet))
+		}
+		c.commandFlags[commandName] = append(c.commandFlags[commandName], register)
+	}
+}
+
+// WithPostNodeStart registers a hook fired once the node is built and
+// running, with the live node handle and resolved config.
+//
+// The hook is called synchronously on the node's main start path, so it must
+// return promptly: launch any long-running work (e.g. serving an API) in a
+// background goroutine bound to ctx, which is canceled on shutdown. A hook
+// that blocks would stall the node's shutdown-wait loop.
+func WithPostNodeStart(fn func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error) Option {
+	return func(c *command) {
+		c.postNodeStart = fn
+	}
+}
+
+// WithRootName overrides the root command name (default "bee").
+func WithRootName(name string) Option {
+	return func(c *command) {
+		c.rootName = name
+	}
+}
+
+// WithCfgFile sets the config file path.
+func WithCfgFile(f string) Option { return func(c *command) { c.cfgFile = f } }
+
+// WithHomeDir sets the home directory.
+func WithHomeDir(dir string) Option { return func(c *command) { c.homeDir = dir } }
+
+// WithArgs sets the command-line arguments.
+func WithArgs(a ...string) Option { return func(c *command) { c.root.SetArgs(a) } }
+
+// WithInput sets the input reader.
+func WithInput(r io.Reader) Option { return func(c *command) { c.root.SetIn(r) } }
+
+// WithOutput sets the output writer.
+func WithOutput(w io.Writer) Option { return func(c *command) { c.root.SetOut(w) } }
+
+// WithErrorOutput sets the error output writer.
+func WithErrorOutput(w io.Writer) Option { return func(c *command) { c.root.SetErr(w) } }
+
+// WithPasswordReader sets the password reader.
+func WithPasswordReader(r PasswordReader) Option { return func(c *command) { c.passwordReader = r } }

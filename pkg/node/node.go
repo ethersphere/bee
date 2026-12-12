@@ -97,6 +97,10 @@ import (
 const LoggerName = "node"
 
 type Bee struct {
+	// RPCService is the node's in-process service for embedding programs.
+	// It is set once NewBee returns.
+	RPCService RPCService
+
 	logger                   log.Logger
 	p2pService               io.Closer
 	p2pHalter                p2p.Halter
@@ -952,6 +956,12 @@ func NewBee(
 		return nil, fmt.Errorf("localstore: %w", err)
 	}
 	b.localstoreCloser = localStore
+	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, rpcSelf{
+		signer:    signer,
+		nonce:     nonce,
+		networkID: networkID,
+		radius:    localStore.StorageRadius,
+	})
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {

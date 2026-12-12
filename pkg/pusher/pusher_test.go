@@ -160,11 +160,18 @@ func TestChunkSyncing(t *testing.T) {
 		errC := make(chan error, 1)
 		pusherSvc.AddFeed(newFeed)
 
-		newFeed <- &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		op := &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		newFeed <- op
 
 		err := <-errC
 		if err != nil {
 			t.Fatalf("unexpected error on push %v", err)
+		}
+		if op.Receipt == nil || !op.Receipt.Address.Equal(chunk.Address()) {
+			t.Fatalf("got receipt %+v, want the storer's receipt for %s", op.Receipt, chunk.Address())
+		}
+		if op.Stored {
+			t.Fatal("pushed chunk reported as stored by the node")
 		}
 	})
 }
@@ -210,7 +217,8 @@ func TestChunkStored(t *testing.T) {
 		errC := make(chan error, 1)
 		pusherSvc.AddFeed(newFeed)
 
-		newFeed <- &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		op := &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		newFeed <- op
 
 		err := <-errC
 		if err != nil {
@@ -218,6 +226,9 @@ func TestChunkStored(t *testing.T) {
 		}
 		if ch, found := storer.storedChunks[chunk.Address().ByteString()]; !found || !ch.Equal(chunk) {
 			t.Fatalf("chunk not found in the store")
+		}
+		if !op.Stored || op.Receipt != nil {
+			t.Fatalf("got stored %t receipt %+v, want stored by the node without a receipt", op.Stored, op.Receipt)
 		}
 	})
 }

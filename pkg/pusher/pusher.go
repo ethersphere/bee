@@ -38,6 +38,13 @@ type Op struct {
 	Direct bool
 	Span   trace.Span
 
+	// Receipt and Stored report the result of a successful direct push. They
+	// are set before the result is sent on Err, so the sender of a direct Op
+	// can read them once it has received a nil error. Receipt is the storer's
+	// receipt; Stored is true when this node kept the chunk itself.
+	Receipt *pushsync.Receipt
+	Stored  bool
+
 	identityAddress swarm.Address
 }
 
@@ -344,7 +351,8 @@ func (s *Service) pushDirect(ctx context.Context, logger log.Logger, op *Op) err
 		return err
 	}
 
-	switch _, err = s.pushSyncer.PushChunkToClosest(ctx, op.Chunk); {
+	receipt, err := s.pushSyncer.PushChunkToClosest(ctx, op.Chunk)
+	switch {
 	case errors.Is(err, topology.ErrWantSelf):
 		// store the chunk
 		loggerV1.Debug("chunk stays here, i'm the closest node", "chunk_address", op.Chunk.Address())
@@ -353,6 +361,7 @@ func (s *Service) pushDirect(ctx context.Context, logger log.Logger, op *Op) err
 			loggerV1.Error(err, "pusher: failed to store chunk")
 		} else {
 			s.metrics.TotalSynced.Inc()
+			op.Stored = true
 		}
 		s.attempts.delete(op.identityAddress)
 	case errors.Is(err, pushsync.ErrShallowReceipt):
@@ -373,6 +382,7 @@ func (s *Service) pushDirect(ctx context.Context, logger log.Logger, op *Op) err
 	case err == nil:
 		s.metrics.TotalSynced.Inc()
 		s.attempts.delete(op.identityAddress)
+		op.Receipt = receipt
 	default:
 		loggerV1.Error(err, "pusher: failed PushChunkToClosest")
 	}
