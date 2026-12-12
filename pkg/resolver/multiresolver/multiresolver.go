@@ -81,7 +81,7 @@ func NewMultiResolver(opts ...Option) *MultiResolver {
 	for _, c := range mr.cfgs {
 		// NOTE: if we want to create a specific client based on the TLD
 		// we can do it here.
-		mr.connectENSClient(c.TLD, c.Address, c.Endpoint)
+		mr.connectENSClient(chainTLD(c.TLD), c.Address, c.Endpoint)
 	}
 
 	return mr
@@ -196,6 +196,16 @@ func (mr *MultiResolver) Close() error {
 
 func getTLD(name string) string {
 	return path.Ext(strings.ToLower(name))
+}
+
+// chainTLD returns the resolver chain key for a TLD from a connection
+// string, which is given without the leading dot ("eth"), in the form that
+// getTLD returns for names (".eth").
+func chainTLD(tld string) string {
+	if tld == "" {
+		return ""
+	}
+	return "." + strings.ToLower(tld)
 }
 
 func (mr *MultiResolver) connectENSClient(tld, address, endpoint string) {

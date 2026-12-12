@@ -5,9 +5,13 @@
 package multiresolver_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethersphere/bee/v2/pkg/log"
@@ -270,4 +274,52 @@ func TestResolve(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A resolver configured for a TLD with the documented "tld:url" form must be
+// used for names in that TLD, whatever the case of the TLD in the config.
+func TestResolveWithTLDConnectionString(t *testing.T) {
+	t.Parallel()
+
+	for _, tld := range []string{"eth", "ETH"} {
+		t.Run(tld, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int32
+			rpc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch req.Method {
+				case "eth_getCode": // the client checks that the resolver contract exists
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":"0x01"}`, req.ID)
+				default: // the name lookup reached this endpoint
+					calls.Add(1)
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"not served"}}`, req.ID)
+				}
+			}))
+			defer rpc.Close()
+
+			cfgs, err := multiresolver.ParseConnectionStrings([]string{tld + ":" + rpc.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mr := multiresolver.NewMultiResolver(multiresolver.WithConnectionConfigs(cfgs))
+			defer mr.Close()
+
+			if got := mr.ChainCount(".eth"); got != 1 {
+				t.Fatalf("resolvers for .eth: got %d, want 1", got)
+			}
+			_, _ = mr.Resolve("swarm.eth")
+			if calls.Load() == 0 {
+				t.Fatal("name was not resolved through the endpoint configured for the TLD")
+			}
+		})
+	}
 }
