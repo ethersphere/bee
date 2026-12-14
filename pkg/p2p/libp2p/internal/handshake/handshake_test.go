@@ -536,6 +536,37 @@ func TestHandshake(t *testing.T) {
 		})
 	})
 
+	t.Run("Handle - observed underlay of another peer", func(t *testing.T) {
+		handshakeService, err := handshake.New(signer1, aaddresser, node1Info.BzzAddress.Overlay, networkID, true, nonce, nil, "", noopAddressbook{}, node1AddrInfo.ID, nil, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handshakeService.SetTime(func() time.Time { return testTime })
+		var buffer1 bytes.Buffer
+		var buffer2 bytes.Buffer
+		stream1 := mock.NewStream(&buffer1, &buffer2)
+		stream2 := mock.NewStream(&buffer2, &buffer1)
+
+		// The dialer claims to have observed us at the underlays of node2.
+		w := protobuf.NewWriter(stream2)
+		if err := w.WriteMsg(&pb.Syn{
+			ObservedUnderlay: node2maBinary,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := handshakeService.Handle(context.Background(), stream1, node2mas); err == nil {
+			t.Fatal("expected error")
+		}
+
+		// No address signed over the foreign underlays may be sent back.
+		_, r := protobuf.NewWriterAndReader(stream2)
+		var got pb.SynAck
+		if err := r.ReadMsg(&got); err == nil {
+			t.Fatal("got a syn ack signed over underlays of another peer")
+		}
+	})
+
 	t.Run("Handle - read error ", func(t *testing.T) {
 		handshakeService, err := handshake.New(signer1, aaddresser, node1Info.BzzAddress.Overlay, networkID, true, nonce, nil, "", noopAddressbook{}, node1AddrInfo.ID, nil, logger)
 		if err != nil {
@@ -1245,5 +1276,35 @@ func TestHandle_SignedAddressStableAcrossHandshakes(t *testing.T) {
 	}
 	if !bytes.Equal(second.Ack.Address.Underlay, first.Ack.Address.Underlay) {
 		t.Fatal("advertised underlays changed across handshakes")
+	}
+}
+
+// TestSignedAddress_BoundedLead verifies that frequent underlay changes within
+// the same second cannot push the timestamp beyond the future limit peers
+// enforce, which would make them reject every address we sign.
+func TestSignedAddress_BoundedLead(t *testing.T) {
+	t.Parallel()
+
+	networkID := uint64(3)
+	now := time.Unix(1700000000, 0)
+	svc := newTimestampTestService(t, networkID, now)
+
+	var last int64
+	for i := range 1000 {
+		addr, err := svc.SignedAddress(testUnderlays(t, 2000+i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if addr.Timestamp < last {
+			t.Fatalf("timestamp decreased: got %d after %d", addr.Timestamp, last)
+		}
+		last = addr.Timestamp
+	}
+
+	if err := bzz.CheckTimestamp(last, nil, bzz.TimestampSourceHandshake, now); err != nil {
+		t.Fatalf("timestamp %d rejected at %d: %v", last, now.Unix(), err)
+	}
+	if lead := last - now.Unix(); lead > int64(bzz.MaxClockSkew.Seconds())/2 {
+		t.Fatalf("timestamp lead %ds exceeds half the clock skew", lead)
 	}
 }

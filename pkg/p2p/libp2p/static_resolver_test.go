@@ -117,6 +117,24 @@ func TestStaticAddressResolver(t *testing.T) {
 			observableAddress: "/ip4/10.233.99.40/tcp/1635/tls/sni/some-node.ethswarm.org/ws",
 			want:              "/ip6/::1/tcp/30777/tls/sni/some-node.ethswarm.org/ws",
 		},
+		{
+			name:              "do not change unix path address",
+			natAddr:           "192.168.1.34:30777",
+			observableAddress: "/unix//a/b/c",
+			want:              "/unix//a/b/c",
+		},
+		{
+			name:              "do not change address without host",
+			natAddr:           ":30123",
+			observableAddress: "/tls/sni/example.com/ws/p2p/16Uiu2HAkyyGKpjBiCkVqCKoJa6RzzZw9Nr7hGogsMPcdad1KyMmd",
+			want:              "/tls/sni/example.com/ws/p2p/16Uiu2HAkyyGKpjBiCkVqCKoJa6RzzZw9Nr7hGogsMPcdad1KyMmd",
+		},
+		{
+			name:              "do not change address without port",
+			natAddr:           "192.168.1.34:30777",
+			observableAddress: "/ip4/127.0.0.1/unix//a/b/c",
+			want:              "/ip4/127.0.0.1/unix//a/b/c",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := libp2p.NewStaticAddressResolver(tc.natAddr, func(host string) ([]net.IP, error) {

@@ -159,6 +159,10 @@ func NewJoiner(ctx context.Context, g storage.Getter, putter storage.Putter, add
 	rootData := chunkData[swarm.SpanSize:]
 	encryption := refLength == encryption.ReferenceSize
 	rLevel, span := chunkToSpan(chunkData)
+	// spans are uint64 and offsets are int64, a larger span cannot be read
+	if span < 0 {
+		return nil, 0, fmt.Errorf("joiner: root chunk %s has span %d: %w", address, uint64(span), ErrMalformedTrie)
+	}
 	rootParity := 0
 	maxBranching := swarm.ChunkSize / refLength
 	spanFn := func(data []byte) (redundancy.Level, int64) {
@@ -229,10 +233,58 @@ func (j *joiner) ReadAt(buffer []byte, off int64) (read int, err error) {
 		return 0, err
 	}
 
-	return int(atomic.LoadInt64(&bytesRead)), nil
+	// A tree that passes all the shape checks fills the requested range. This
+	// guards the callers against any remaining way to come up short: a read
+	// that returns less than asked without an error makes them retry forever.
+	if n := atomic.LoadInt64(&bytesRead); n != readLen {
+		return 0, fmt.Errorf("joiner: read %d of %d bytes at offset %d: %w", n, readLen, off, ErrMalformedTrie)
+	}
+
+	return int(readLen), nil
 }
 
+// ErrMalformedTrie is returned when the chunks of a tree do not have the shape
+// the splitter gives them. The joiner derives the span of every subtree from
+// the span of the root and the number of references on the way, and accepts
+// only the chunks that agree with it:
+//   - a chunk with a span of up to swarm.ChunkSize is a data chunk and holds
+//     at least span bytes, the bytes after the span are not part of the file,
+//   - a chunk with a larger span is an intermediate chunk made up of whole
+//     references: at least two and at most maxBranching data references,
+//     followed by the parity references its span implies,
+//   - all the children of an intermediate chunk but the last one have the
+//     span of a full subtree, and the last one has the remainder.
 var ErrMalformedTrie = errors.New("malformed tree")
+
+// leafData returns the file bytes held by the data chunk with the given span.
+// The payload can be longer than the span, because erasure decoding recovers
+// and stores chunks padded to the full chunk size, but never shorter.
+func leafData(data []byte, span int64) ([]byte, error) {
+	if span < 0 || int64(len(data)) < span {
+		return nil, ErrMalformedTrie
+	}
+	return data[:span], nil
+}
+
+// shards validates the layout of the intermediate chunk payload and returns
+// its effective size and the number of the data references in it.
+func (j *joiner) shards(data []byte, parities int) (payloadSize, shardCnt int, err error) {
+	// a payload that is not made up of whole sections cannot be cut into references
+	if len(data)%swarm.HashSize != 0 {
+		return 0, 0, ErrMalformedTrie
+	}
+	payloadSize, err = file.ChunkPayloadSize(data)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: %w", ErrMalformedTrie, err)
+	}
+	// The parity count is derived from the span, not from the references, so a
+	// chunk can claim more parities than its payload holds.
+	refsSize := payloadSize - parities*swarm.HashSize
+	if refsSize < 2*j.refLength || refsSize%j.refLength != 0 || refsSize/j.refLength > j.maxBranching {
+		return 0, 0, ErrMalformedTrie
+	}
+	return payloadSize, refsSize / j.refLength, nil
+}
 
 func (j *joiner) readAtOffset(
 	b, data []byte,
@@ -241,9 +293,16 @@ func (j *joiner) readAtOffset(
 	parity int,
 	eg *errgroup.Group,
 ) {
-	dataLen := int64(len(data))
 	// we are at a leaf data chunk
-	if subTrieSize <= dataLen {
+	if subTrieSize <= swarm.ChunkSize {
+		data, err := leafData(data, subTrieSize)
+		if err != nil {
+			eg.Go(func() error {
+				return err
+			})
+			return
+		}
+		dataLen := int64(len(data))
 		dataOffsetStart := off - cur
 		// Ensure that the read offset is within the bounds of this leaf chunk.
 		// A malformed tree might advertise a larger span, leading to an out-of-bounds start offset.
@@ -272,7 +331,7 @@ func (j *joiner) readAtOffset(
 		atomic.AddInt64(bytesRead, int64(n))
 		return
 	}
-	pSize, err := file.ChunkPayloadSize(data)
+	pSize, shardCnt, err := j.shards(data, parity)
 	if err != nil {
 		eg.Go(func() error {
 			return err
@@ -280,9 +339,9 @@ func (j *joiner) readAtOffset(
 		return
 	}
 
-	addrs, shardCnt := file.ChunkAddresses(data[:pSize], parity, j.refLength)
+	addrs, _ := file.ChunkAddresses(data[:pSize], parity, j.refLength)
 	g := store.New(j.decoders.GetOrCreate(addrs, shardCnt))
-	for cursor := 0; cursor < len(data); cursor += j.refLength {
+	for cursor := 0; cursor < shardCnt*j.refLength; cursor += j.refLength {
 		if bytesToRead == 0 {
 			break
 		}
@@ -326,7 +385,9 @@ func (j *joiner) readAtOffset(
 				subtrieLevel, subtrieSpan := j.chunkToSpan(ch.Data())
 				_, subtrieParity := file.ReferenceCount(uint64(subtrieSpan), subtrieLevel, j.refLength == encryption.ReferenceSize)
 
-				if subtrieSpan > subtrieSpanLimit {
+				// The parent fixes the span of each of its children. A child
+				// with any other span would shift every offset after it.
+				if subtrieSpan != subtrieSpanLimit {
 					return ErrMalformedTrie
 				}
 
@@ -444,9 +505,11 @@ func (j *joiner) IterateChunkAddresses(fn swarm.AddressIterFunc) error {
 }
 
 func (j *joiner) processChunkAddresses(ctx context.Context, fn swarm.AddressIterFunc, data []byte, subTrieSize int64, parity int) error {
-	// we are at a leaf data chunk
-	if subTrieSize <= int64(len(data)) {
-		return nil
+	// We are at a leaf data chunk. Only the root gets here, and its data is
+	// at hand, so it is held to the same shape as when it is read.
+	if subTrieSize <= swarm.ChunkSize {
+		_, err := leafData(data, subTrieSize)
+		return err
 	}
 
 	select {
@@ -455,11 +518,11 @@ func (j *joiner) processChunkAddresses(ctx context.Context, fn swarm.AddressIter
 	default:
 	}
 
-	eSize, err := file.ChunkPayloadSize(data)
+	eSize, shardCnt, err := j.shards(data, parity)
 	if err != nil {
 		return err
 	}
-	addrs, shardCnt := file.ChunkAddresses(data[:eSize], parity, j.refLength)
+	addrs, _ := file.ChunkAddresses(data[:eSize], parity, j.refLength)
 	g := store.New(j.decoders.GetOrCreate(addrs, shardCnt))
 	for i, addr := range addrs {
 		if err := fn(addr); err != nil {
@@ -473,6 +536,8 @@ func (j *joiner) processChunkAddresses(ctx context.Context, fn swarm.AddressIter
 		if err != nil {
 			return err
 		}
+		// A child of this size is a data chunk. It is reported but not
+		// fetched, so its shape is checked only when it is read.
 		if sec <= swarm.ChunkSize {
 			continue
 		}
@@ -497,6 +562,9 @@ func (j *joiner) processChunkAddresses(ctx context.Context, fn swarm.AddressIter
 
 		chunkData := ch.Data()[swarm.SpanSize:]
 		subtrieLevel, subtrieSpan := j.chunkToSpan(ch.Data())
+		if subtrieSpan != sec {
+			return ErrMalformedTrie
+		}
 		_, parities := file.ReferenceCount(uint64(subtrieSpan), subtrieLevel, j.refLength != swarm.HashSize)
 
 		err = j.processChunkAddresses(ctx, fn, chunkData, subtrieSpan, parities)
