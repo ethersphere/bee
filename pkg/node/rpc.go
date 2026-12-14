@@ -69,9 +69,6 @@ const (
 	// ChunkErrorInvalid means a bad address, data or stamp, or an unusable
 	// batch. The caller must not retry unchanged.
 	ChunkErrorInvalid
-	// ChunkErrorBusy means the node is over capacity. The caller should retry
-	// with back-off.
-	ChunkErrorBusy
 	// ChunkErrorInternal is anything else, timeouts included. The caller may
 	// retry.
 	ChunkErrorInternal
@@ -85,8 +82,6 @@ func (c ChunkErrorCode) String() string {
 		return "unavailable"
 	case ChunkErrorInvalid:
 		return "invalid"
-	case ChunkErrorBusy:
-		return "busy"
 	default:
 		return "internal"
 	}
