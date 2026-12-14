@@ -91,7 +91,7 @@
 # autotls-registration-endpoint: ""
 ## autotls ca endpoint
 # autotls-ca-endpoint: ""
-## allow to advertise private CIDRs to the public network
+## allow to advertise private CIDRs to the public network and to dial peers at private addresses, including DNS names that resolve to them
 # allow-private-cidrs: false
 
 ## ── HTTP API ──────────────────────────────────────────────────────────────────

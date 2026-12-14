@@ -423,6 +423,7 @@ func (k *Kad) connectionAttemptsHandler(ctx context.Context, wg *sync.WaitGroup,
 		case errors.Is(err, addressbook.ErrNotFound):
 			k.logger.Debug("empty address book entry for peer", "peer_address", peer.addr)
 			k.knownPeers.Remove(peer.addr)
+			k.waitNext.Remove(peer.addr)
 			return
 		case err != nil:
 			k.logger.Debug("failed to get address book entry for peer", "peer_address", peer.addr, "error", err)

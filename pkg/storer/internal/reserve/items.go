@@ -57,7 +57,10 @@ func (b *BatchRadiusItem) Clone() storage.Item {
 const batchRadiusItemSize = 1 + swarm.HashSize + swarm.HashSize + 8 + swarm.HashSize
 
 func (b *BatchRadiusItem) Marshal() ([]byte, error) {
-	if b.Address.IsZero() {
+	// The ID uses the address as given while the encoding has a fixed size
+	// slot, so any other length would be stored under a key that the
+	// unmarshaled item does not produce.
+	if b.Address.IsZero() || len(b.Address.Bytes()) != swarm.HashSize {
 		return nil, errMarshalInvalidAddress
 	}
 
@@ -150,7 +153,7 @@ func (c *ChunkBinItem) Clone() storage.Item {
 const chunkBinItemSize = 1 + 8 + swarm.HashSize + swarm.HashSize + 1 + swarm.HashSize
 
 func (c *ChunkBinItem) Marshal() ([]byte, error) {
-	if c.Address.IsZero() {
+	if c.Address.IsZero() || len(c.Address.Bytes()) != swarm.HashSize {
 		return nil, errMarshalInvalidAddress
 	}
 

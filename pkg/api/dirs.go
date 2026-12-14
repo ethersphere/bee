@@ -27,6 +27,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/jsonhttp"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/manifest"
+	"github.com/ethersphere/bee/v2/pkg/manifest/mantaray"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -94,6 +95,8 @@ func (s *Service) dirUploadHandler(
 			jsonhttp.BadRequest(w, errEmptyDir)
 		case errors.Is(err, tar.ErrHeader):
 			jsonhttp.BadRequest(w, "invalid filename in tar archive")
+		case errors.Is(err, mantaray.ErrPathTooLong):
+			jsonhttp.BadRequest(w, "file path too long")
 		default:
 			jsonhttp.InternalServerError(w, errDirectoryStore)
 		}
@@ -188,6 +191,11 @@ func storeDir(
 			break
 		} else if err != nil {
 			return swarm.ZeroAddress, fmt.Errorf("read dir stream: %w", err)
+		}
+
+		// reject before the file is stored and stamped
+		if len(fileInfo.Path) > mantaray.MaxPathLength {
+			return swarm.ZeroAddress, mantaray.ErrPathTooLong
 		}
 
 		fileReference, err := p(ctx, fileInfo.Reader)

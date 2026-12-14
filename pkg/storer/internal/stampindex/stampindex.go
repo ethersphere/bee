@@ -25,6 +25,9 @@ var (
 	// errStampItemMarshalBatchIndexInvalid is returned when trying
 	// to marshal a Item with invalid batchIndex.
 	errStampItemMarshalBatchIndexInvalid = errors.New("marshal stampindex.Item: batchIndex is invalid")
+	// errStampItemMarshalChunkAddressInvalid is returned when trying
+	// to marshal a stampindex.Item with a chunk address of invalid length.
+	errStampItemMarshalChunkAddressInvalid = errors.New("marshal stampindex.Item: chunk address is invalid")
 	// errStampItemUnmarshalInvalidSize is returned when trying
 	// to unmarshal buffer with smaller size then is the size
 	// of the Item fields.
@@ -73,6 +76,10 @@ func (i Item) Marshal() ([]byte, error) {
 		return nil, errStampItemMarshalBatchIDInvalid
 	case len(i.StampIndex) != swarm.StampIndexSize:
 		return nil, errStampItemMarshalBatchIndexInvalid
+	case !i.ChunkAddress.IsZero() && len(i.ChunkAddress.Bytes()) != swarm.HashSize:
+		// Unmarshal reads a full size slot, so a shorter address would not
+		// read back equal.
+		return nil, errStampItemMarshalChunkAddressInvalid
 	}
 
 	buf := make([]byte, 8+len(i.scope)+swarm.HashSize+swarm.StampIndexSize+swarm.StampTimestampSize+swarm.HashSize+swarm.HashSize)

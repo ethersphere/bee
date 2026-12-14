@@ -23,7 +23,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline/builder"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy/getter"
-	"github.com/ethersphere/bee/v2/pkg/file/splitter"
 	filetest "github.com/ethersphere/bee/v2/pkg/file/testing"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -337,8 +336,8 @@ func TestSeek(t *testing.T) {
 			testutil.CleanupCloser(t, store)
 
 			data := testutil.RandBytesWithSeed(t, int(tc.size), seed)
-			s := splitter.NewSimpleSplitter(store)
-			addr, err := s.Split(ctx, io.NopCloser(bytes.NewReader(data)), tc.size, false)
+			pipe := builder.NewPipelineBuilder(ctx, store, false, 0)
+			addr, err := builder.FeedPipeline(ctx, pipe, bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -613,8 +612,8 @@ func TestPrefetch(t *testing.T) {
 			testutil.CleanupCloser(t, store)
 
 			data := testutil.RandBytesWithSeed(t, int(tc.size), seed)
-			s := splitter.NewSimpleSplitter(store)
-			addr, err := s.Split(ctx, io.NopCloser(bytes.NewReader(data)), tc.size, false)
+			pipe := builder.NewPipelineBuilder(ctx, store, false, 0)
+			addr, err := builder.FeedPipeline(ctx, pipe, bytes.NewReader(data))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -759,7 +758,8 @@ func TestJoinerOneLevel(t *testing.T) {
 }
 
 // TestJoinerTwoLevelsAcrossChunk tests the retrieval of data chunks below
-// first intermediate level across two intermediate chunks.
+// first intermediate level across an intermediate chunk and a data chunk
+// referenced by the root.
 // Last chunk has sub-chunk length.
 func TestJoinerTwoLevelsAcrossChunk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -768,7 +768,7 @@ func TestJoinerTwoLevelsAcrossChunk(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
-		// create root chunk with 2 references and two intermediate chunks with references
+		// create root chunk with 2 references: an intermediate chunk with references and a data chunk
 		rootChunk := filetest.GenerateTestRandomFileChunk(swarm.ZeroAddress, swarm.ChunkSize*swarm.Branches+42, swarm.SectionSize*2)
 		err := store.Put(ctx, rootChunk)
 		if err != nil {
@@ -782,14 +782,17 @@ func TestJoinerTwoLevelsAcrossChunk(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// the last data chunk is the only one on its level, so the splitter
+		// references it from the root directly instead of wrapping it into an
+		// intermediate chunk with a single reference
 		secondAddress := swarm.NewAddress(rootChunk.Data()[swarm.SectionSize+8:])
-		secondChunk := filetest.GenerateTestRandomFileChunk(secondAddress, 42, swarm.SectionSize)
+		secondChunk := filetest.GenerateTestRandomFileChunk(secondAddress, 42, 42)
 		err = store.Put(ctx, secondChunk)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// create 128+1 chunks for all references in the intermediate chunks
+		// create 128 chunks for all references in the intermediate chunk
 		cursor := 8
 		for range swarm.Branches {
 			chunkAddressBytes := firstChunk.Data()[cursor : cursor+swarm.SectionSize]
@@ -800,13 +803,6 @@ func TestJoinerTwoLevelsAcrossChunk(t *testing.T) {
 				t.Fatal(err)
 			}
 			cursor += swarm.SectionSize
-		}
-		chunkAddressBytes := secondChunk.Data()[8:]
-		chunkAddress := swarm.NewAddress(chunkAddressBytes)
-		ch := filetest.GenerateTestRandomFileChunk(chunkAddress, 42, 42)
-		err = store.Put(ctx, ch)
-		if err != nil {
-			t.Fatal(err)
 		}
 
 		j, _, err := joiner.New(ctx, store, store, rootChunk.Address(), redundancy.DefaultDownloadLevel)

@@ -33,6 +33,9 @@ var (
 
 	// ErrVarLenTargets is returned when the given target list for a trojan chunk has addresses of different lengths
 	ErrVarLenTargets = errors.New("target list cannot have targets of different length")
+
+	// ErrNoTopicMatch is returned when a chunk cannot be decrypted with any of the given topics.
+	ErrNoTopicMatch = errors.New("pss: no topic matched")
 )
 
 // Topic is the type that classifies messages, allows client applications to subscribe to
@@ -139,7 +142,7 @@ func Unwrap(ctx context.Context, key *ecdsa.PrivateKey, chunk swarm.Chunk, topic
 		return Topic{}, nil, err
 	}
 	hint := chunkData[:8]
-	for _, topic = range topics {
+	for _, topic := range topics {
 		select {
 		case <-ctx.Done():
 			return Topic{}, nil, ctx.Err()
@@ -154,13 +157,13 @@ func Unwrap(ctx context.Context, key *ecdsa.PrivateKey, chunk swarm.Chunk, topic
 			}
 		}
 		ciphertext := chunkData[72:]
-		msg, err = decryptAndCheck(dec, ciphertext)
+		msg, err := decryptAndCheck(dec, ciphertext)
 		if err != nil {
 			continue
 		}
-		break
+		return topic, msg, nil
 	}
-	return topic, msg, nil
+	return Topic{}, nil, ErrNoTopicMatch
 }
 
 // checkTargets verifies that the list of given targets is non empty and with elements of matching size

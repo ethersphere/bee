@@ -22,7 +22,13 @@ var (
 	ErrNotFound         = errors.New("not found")
 	ErrEmptyPath        = errors.New("empty path")
 	ErrMetadataTooLarge = errors.New("metadata too large")
+	ErrPathTooLong      = errors.New("path too long")
 )
+
+// MaxPathLength bounds the path accepted by Add. Add recurses at least once
+// per nodePrefixMaxSize bytes of path, so an unbounded path overflows the
+// goroutine stack, which is fatal to the process. 8 KiB is twice PATH_MAX.
+const MaxPathLength = 8192
 
 // Node represents a mantaray Node
 type Node struct {
@@ -172,6 +178,9 @@ func (n *Node) Add(ctx context.Context, path, entry []byte, metadata map[string]
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
+	}
+	if len(path) > MaxPathLength {
+		return ErrPathTooLong
 	}
 	if n.refBytesSize == 0 {
 		if len(entry) > 256 {
