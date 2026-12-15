@@ -15,6 +15,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
+	"golang.org/x/sync/semaphore"
 )
 
 // Stamping is the node's stamping state, for programs that embed the node and
@@ -75,6 +76,12 @@ type PostageContract struct {
 	// MinFeePriority and MaxFeePriority bound the Fee-Priority header, as
 	// bee's API does.
 	MinFeePriority, MaxFeePriority int
+	// Writes allows one batch write (buy, top up, dilute) at a time. Bee's
+	// API takes it for its own, and answers 429 while it is held, so a
+	// program that sends batch writes takes it too. Two writes at once can
+	// fail on chain: each sends an ERC-20 approve that replaces the
+	// allowance the other one is about to spend.
+	Writes *semaphore.Weighted
 }
 
 // StampingParams is what opening the node's stamping state needs.

@@ -333,6 +333,9 @@ type ExtraOptions struct {
 	SyncStatus      func() (bool, error)
 	NodeStatus      *status.Service
 	PinIntegrity    PinIntegrity
+	// PostageWrites, if set, replaces the API's own one-at-a-time lock for
+	// batch writes, so that programs embedding the node share it.
+	PostageWrites *semaphore.Weighted
 }
 
 func New(
@@ -432,6 +435,9 @@ func (s *Service) Configure(signer crypto.Signer, tracer *tracing.Tracer, o Opti
 
 	s.statusSem = semaphore.NewWeighted(1)
 	s.postageSem = semaphore.NewWeighted(1)
+	if e.PostageWrites != nil {
+		s.postageSem = e.PostageWrites
+	}
 	s.stakingSem = semaphore.NewWeighted(1)
 	s.cashOutChequeSem = semaphore.NewWeighted(1)
 

@@ -91,6 +91,7 @@ import (
 	"golang.org/x/crypto/sha3"
 	"golang.org/x/net/idna"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 )
 
 // LoggerName is the tree path name of the logger for this package.
@@ -1002,6 +1003,9 @@ func NewBee(
 		BlockTime:    o.BlockTime,
 		SyncStatus:   syncStatusFn,
 	}
+	// One batch write at a time, for bee's API and programs that use
+	// b.Stamping.Contract.
+	postageWrites := semaphore.NewWeighted(1)
 	if chainEnabled {
 		b.Stamping.Contract = &PostageContract{
 			Owner:          overlayEthAddress,
@@ -1012,6 +1016,7 @@ func NewBee(
 			GasLimit:       contractGasLimit,
 			MinFeePriority: minFeePriority,
 			MaxFeePriority: maxFeePriority,
+			Writes:         postageWrites,
 		}
 	}
 
@@ -1558,6 +1563,7 @@ func NewBee(
 		Post:            post,
 		AccessControl:   accesscontrol,
 		PostageContract: postageStampContractService,
+		PostageWrites:   postageWrites,
 		Staking:         stakingContract,
 		Steward:         steward,
 		SyncStatus:      syncStatusFn,
