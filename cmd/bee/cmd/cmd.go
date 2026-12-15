@@ -196,6 +196,7 @@ type command struct {
 	extraCommands    []*cobra.Command
 	commandFlags     map[string][]func(*pflag.FlagSet)
 	postNodeStart    func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error
+	openStamping     node.OpenStampingFunc
 	rootName         string
 }
 
@@ -627,6 +628,14 @@ func WithCommandFlags(commandName string, register func(*pflag.FlagSet)) Option 
 func WithPostNodeStart(fn func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error) Option {
 	return func(c *command) {
 		c.postNodeStart = fn
+	}
+}
+
+// WithOpenStamping makes the start command open the node's stamping state
+// with fn instead of bee's own node.OpenStamping (see node.OpenStampingFunc).
+func WithOpenStamping(fn node.OpenStampingFunc) Option {
+	return func(c *command) {
+		c.openStamping = fn
 	}
 }
 

@@ -162,6 +162,8 @@ func (m NodeMode) IsValid() bool {
 }
 
 type Options struct {
+	// OpenStamping opens the node's stamping state; nil means OpenStamping.
+	OpenStamping                  OpenStampingFunc
 	Addr                          string
 	AllowPrivateCIDRs             bool
 	APIAddr                       string
@@ -573,11 +575,17 @@ func NewBee(
 		}
 	}(probe)
 
-	stamperStore, wasDirty, err := InitStamperStore(logger, o.DataDir, stateStore)
+	openStamping := o.OpenStamping
+	if openStamping == nil {
+		openStamping = OpenStamping
+	}
+	stamperStore, post, err := openStamping(StampingParams{Logger: logger, DataDir: o.DataDir, Batches: batchStore, ChainID: chainID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize stamper store: %w", err)
+		return nil, fmt.Errorf("stamping state: %w", err)
 	}
 	b.stamperStoreCloser = stamperStore
+	b.postageServiceCloser = post
+	batchStore.SetBatchExpiryHandler(post)
 
 	var apiService *api.Service
 
@@ -835,13 +843,6 @@ func NewBee(
 	// noOpChequebookService returns the zero address — meaning "absent" by
 	// construction, so no conditional is needed here.
 	p2ps.SetChequebookAddress(chequebookService.Address())
-
-	post, err := postage.NewService(logger, stamperStore, batchStore, chainID, wasDirty)
-	if err != nil {
-		return nil, fmt.Errorf("postage service: %w", err)
-	}
-	b.postageServiceCloser = post
-	batchStore.SetBatchExpiryHandler(post)
 
 	var (
 		postageStampContractService postagecontract.Interface

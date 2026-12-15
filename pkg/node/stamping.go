@@ -5,11 +5,13 @@
 package node
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
@@ -73,4 +75,41 @@ type PostageContract struct {
 	// MinFeePriority and MaxFeePriority bound the Fee-Priority header, as
 	// bee's API does.
 	MinFeePriority, MaxFeePriority int
+}
+
+// StampingParams is what opening the node's stamping state needs.
+type StampingParams struct {
+	Logger log.Logger
+	// DataDir is the node's data directory. Empty means in memory.
+	DataDir string
+	// Batches is the node's batch store.
+	Batches postage.Storer
+	ChainID int64
+}
+
+// OpenStampingFunc opens the node's stamping state: the stamper store, and
+// the stamp issuers on top of it. It runs once, while the node starts. The
+// node uses both for its own upload paths, hands them out as Bee.Stamping,
+// and closes them on shutdown, the issuers first.
+//
+// Options.OpenStamping lets a program that embeds the node and stamps itself
+// own the state; without it the node uses OpenStamping. Whoever opens it,
+// there is still one instance per node (see Stamping).
+type OpenStampingFunc func(StampingParams) (stamps storage.Store, issuers postage.Service, err error)
+
+// OpenStamping is the node's own stamping state: the stamper store in
+// <data-dir>/stamperstore, and the stamp issuers read from it. After an
+// unclean shutdown the issuers recover their bucket counts from the stamps
+// in the store.
+func OpenStamping(p StampingParams) (storage.Store, postage.Service, error) {
+	stamps, dirty, err := InitStamperStore(p.Logger, p.DataDir, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("stamper store: %w", err)
+	}
+	issuers, err := postage.NewService(p.Logger, stamps, p.Batches, p.ChainID, dirty)
+	if err != nil {
+		_ = stamps.Close()
+		return nil, nil, fmt.Errorf("postage service: %w", err)
+	}
+	return stamps, issuers, nil
 }
