@@ -5,14 +5,17 @@
 package cmd_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -143,5 +146,103 @@ func TestWithPreNodeShutdown(t *testing.T) {
 	// The same read fails once the node has shut down: the hook ran first.
 	if _, afterShutdown = bee.Stamping.Stamps.Count(&postage.StampIssuerItem{}); afterShutdown == nil {
 		t.Fatal("stamper store still open after the node stopped; the check above proves nothing")
+	}
+}
+
+// startArgs starts an ultra-light node with no chain on loopback ports,
+// logging at verbosity.
+func startArgs(t *testing.T, verbosity string) cmd.Option {
+	t.Helper()
+	return cmd.WithArgs("start",
+		"--data-dir", t.TempDir(),
+		"--password", "test",
+		"--mainnet=false",
+		"--network-id", "10",
+		"--node-mode", "ultra-light",
+		"--bootnode", "",
+		"--api-addr", "127.0.0.1:0",
+		"--p2p-addr", "127.0.0.1:0",
+		"--verbosity", verbosity,
+	)
+}
+
+// TestWithOpenStamping checks that the node opens its stamping state with
+// the given opener, and that node.Stamping holds the very store and stamp
+// issuers it returned; without a chain there is no postage contract.
+func TestWithOpenStamping(t *testing.T) {
+	var (
+		opened  bool
+		stamps  storage.Store
+		issuers postage.Service
+		got     *node.Stamping
+		stopErr = errors.New("stop")
+	)
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithOpenStamping(func(p node.StampingParams) (storage.Store, postage.Service, error) {
+			opened = true
+			var err error
+			stamps, issuers, err = node.OpenStamping(p)
+			return stamps, issuers, err
+		}),
+		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
+			got = b.Stamping
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if !opened {
+		t.Fatal("opener not called")
+	}
+	if got == nil {
+		t.Fatal("node.Stamping not set")
+	}
+	if got.Stamps != stamps || got.Issuers != issuers {
+		t.Fatal("node.Stamping does not hold the state the opener returned")
+	}
+	if got.ChainEnabled || got.Contract != nil {
+		t.Fatalf("chain enabled %v, contract %v: want neither without a chain", got.ChainEnabled, got.Contract)
+	}
+}
+
+// TestWithOpenStampingError checks that the node doesn't start when the
+// opener fails, and logs why. (A node that fails to build logs the error
+// and start returns nil, opener or not.)
+func TestWithOpenStampingError(t *testing.T) {
+	openErr := errors.New("open error")
+	var (
+		started bool
+		out     bytes.Buffer
+	)
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "error"),
+		cmd.WithOutput(&out),
+		cmd.WithOpenStamping(func(node.StampingParams) (storage.Store, postage.Service, error) {
+			return nil, nil, openErr
+		}),
+		cmd.WithPostNodeStart(func(context.Context, *node.Bee, *viper.Viper) error {
+			started = true
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if started {
+		t.Fatal("node started without its stamping state")
+	}
+	if got := out.String(); !strings.Contains(got, "failed to build bee node") || !strings.Contains(got, openErr.Error()) {
+		t.Fatalf("log %q: want the opener's error", got)
 	}
 }
