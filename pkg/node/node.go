@@ -100,6 +100,9 @@ type Bee struct {
 	// RPCService is the node's in-process service for embedding programs.
 	// It is set once NewBee returns.
 	RPCService RPCService
+	// Stamping is the node's stamping state for embedding programs that
+	// stamp chunks themselves. It is set once NewBee returns.
+	Stamping *Stamping
 
 	logger                   log.Logger
 	p2pService               io.Closer
@@ -962,6 +965,7 @@ func NewBee(
 		networkID: networkID,
 		radius:    localStore.StorageRadius,
 	})
+	b.Stamping = &Stamping{Issuers: post, Stamps: stamperStore, Batches: batchStore, Signer: signer}
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {
