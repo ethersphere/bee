@@ -1001,6 +1001,18 @@ func NewBee(
 		BlockTime:    o.BlockTime,
 		SyncStatus:   syncStatusFn,
 	}
+	if chainEnabled {
+		b.Stamping.Contract = &PostageContract{
+			Owner:          overlayEthAddress,
+			Address:        postageStampContractAddress,
+			ABI:            postageStampContractABI,
+			BZZToken:       bzzTokenAddress,
+			Transactions:   transactionService,
+			GasLimit:       contractGasLimit,
+			MinFeePriority: minFeePriority,
+			MaxFeePriority: maxFeePriority,
+		}
+	}
 
 	var batchSnapshot *batchservice.Snapshot
 	snapshotSource, skipReason := chooseSnapshotSource(o.PostageSnapshotFile, o.SkipPostageSnapshot, batchStoreExists, rebuildBatchStore, networkID, beeNodeMode)
