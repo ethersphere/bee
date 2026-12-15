@@ -5,6 +5,8 @@
 package node
 
 import (
+	"time"
+
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -30,4 +32,12 @@ type Stamping struct {
 	// Signer signs stamps. It is the node key, the owner of the node's
 	// batches.
 	Signer crypto.Signer
+	// ChainEnabled is false on an ultra-light node, which has no chain
+	// backend: no batches, and bee's postage routes answer 403.
+	ChainEnabled bool
+	// BlockTime is the chain's block time, used to estimate a batch's TTL.
+	BlockTime time.Duration
+	// SyncStatus reports whether the postage sync has reached the chain tip,
+	// and its error if it failed. Until then bee's postage routes answer 503.
+	SyncStatus func() (isDone bool, err error)
 }

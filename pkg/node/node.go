@@ -965,7 +965,6 @@ func NewBee(
 		networkID: networkID,
 		radius:    localStore.StorageRadius,
 	})
-	b.Stamping = &Stamping{Issuers: post, Stamps: stamperStore, Batches: batchStore, Signer: signer}
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {
@@ -993,6 +992,15 @@ func NewBee(
 			return isDone, err
 		}
 	)
+	b.Stamping = &Stamping{
+		Issuers:      post,
+		Stamps:       stamperStore,
+		Batches:      batchStore,
+		Signer:       signer,
+		ChainEnabled: chainEnabled,
+		BlockTime:    o.BlockTime,
+		SyncStatus:   syncStatusFn,
+	}
 
 	var batchSnapshot *batchservice.Snapshot
 	snapshotSource, skipReason := chooseSnapshotSource(o.PostageSnapshotFile, o.SkipPostageSnapshot, batchStoreExists, rebuildBatchStore, networkID, beeNodeMode)
