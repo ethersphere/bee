@@ -9,21 +9,27 @@ import (
 	"encoding/binary"
 	"errors"
 	"maps"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
+	batchstoremock "github.com/ethersphere/bee/v2/pkg/postage/batchstore/mock"
 	testingpostage "github.com/ethersphere/bee/v2/pkg/postage/testing"
 	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/pushsync"
+	pushsyncmock "github.com/ethersphere/bee/v2/pkg/pushsync/mock"
+	stabilmock "github.com/ethersphere/bee/v2/pkg/stabilization/mock"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/storage/inmemchunkstore"
 	testingc "github.com/ethersphere/bee/v2/pkg/storage/testing"
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
+	topologymock "github.com/ethersphere/bee/v2/pkg/topology/mock"
 )
 
 const rpcTestNetworkID = 10
@@ -342,4 +348,124 @@ func presignedStamp(t *testing.T, signer crypto.Signer, batch *postage.Batch, ad
 		t.Fatal(err)
 	}
 	return stamp
+}
+
+// TestRPCServiceUploadChunkReceiptOutsideRadius checks the SWIP's third test
+// case through the node's own storer and pusher, with only push sync faked:
+// a put whose receipts come from outside the storage radius fails with
+// UNAVAILABLE once the pusher's retries are spent, and so does one that no
+// node in the neighborhood takes. A put that gets one shallow receipt and
+// then one from the neighborhood succeeds.
+func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
+	t.Parallel()
+
+	const retries = 3
+
+	owner := newTestSigner(t)
+	batch := testingpostage.MustNewBatch(testingpostage.WithOwner(ethAddress(t, owner)))
+	batches := batchMap{string(batch.ID): batch}
+
+	storerSigner := newTestSigner(t)
+	storerNonce := make([]byte, 32)
+	storerOverlay := overlayOf(t, storerSigner, storerNonce)
+
+	shallow := func(ch swarm.Chunk) (*pushsync.Receipt, error) {
+		return &pushsync.Receipt{Address: ch.Address()}, pushsync.ErrShallowReceipt
+	}
+	inRadius := func(ch swarm.Chunk) (*pushsync.Receipt, error) {
+		sig, err := storerSigner.Sign(ch.Address().Bytes())
+		if err != nil {
+			return nil, err
+		}
+		return &pushsync.Receipt{Address: ch.Address(), Signature: sig, Nonce: storerNonce, StorageRadius: 9}, nil
+	}
+
+	tests := []struct {
+		name      string
+		push      func(attempt int32, ch swarm.Chunk) (*pushsync.Receipt, error)
+		wantErr   error // nil: the put succeeds
+		wantPushs int32
+	}{
+		{
+			name:      "shallow receipts only",
+			push:      func(_ int32, ch swarm.Chunk) (*pushsync.Receipt, error) { return shallow(ch) },
+			wantErr:   pusher.ErrCouldNotSync,
+			wantPushs: retries,
+		},
+		{
+			name:      "no node in the neighborhood",
+			push:      func(int32, swarm.Chunk) (*pushsync.Receipt, error) { return nil, pushsync.ErrOutOfDepthStoring },
+			wantErr:   pusher.ErrCouldNotSync,
+			wantPushs: 1,
+		},
+		{
+			name: "shallow receipt, then one from the neighborhood",
+			push: func(attempt int32, ch swarm.Chunk) (*pushsync.Receipt, error) {
+				if attempt == 1 {
+					return shallow(ch)
+				}
+				return inRadius(ch)
+			},
+			wantPushs: 2,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// In memory, with no reserve.
+			db, err := storer.New(t.Context(), "", &storer.Options{
+				Logger:                log.Noop,
+				Address:               swarm.RandAddress(t),
+				RadiusSetter:          topologymock.NewTopologyDriver(),
+				Batchstore:            batchstoremock.New(),
+				StartupStabilizer:     stabilmock.NewSubscriber(true),
+				CacheCapacity:         100,
+				ReserveWakeUpDuration: time.Minute,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+
+			var pushes atomic.Int32
+			pushSync := pushsyncmock.New(func(_ context.Context, ch swarm.Chunk) (*pushsync.Receipt, error) {
+				return tc.push(pushes.Add(1), ch)
+			})
+			batchExists := batchstoremock.New(batchstoremock.WithExistsFunc(func([]byte) (bool, error) { return true, nil }))
+			p := pusher.New(rpcTestNetworkID, db, pushSync, batchExists, log.Noop, stabilmock.NewSubscriber(true), retries)
+			p.AddFeed(db.PusherFeed())
+			t.Cleanup(func() { _ = p.Close() })
+
+			svc := node.NewTestRPCService(node.RPCTestDeps{
+				Batches:   batches,
+				Push:      db.DirectUploadChunk,
+				NetworkID: rpcTestNetworkID,
+			})
+			ch := testingc.GenerateTestRandomChunk()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			receipt, err := svc.UploadChunk(ctx, ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
+
+			if got := pushes.Load(); got != tc.wantPushs {
+				t.Errorf("pushed %d times, want %d", got, tc.wantPushs)
+			}
+			if tc.wantErr != nil {
+				assertChunkError(t, err, ch.Address(), node.ChunkErrorUnavailable)
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("got %v, want it to wrap %v", err, tc.wantErr)
+				}
+				if receipt != nil {
+					t.Fatalf("got a receipt %+v with the error", receipt)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UploadChunk: %v", err)
+			}
+			if !receipt.Storer.Equal(storerOverlay) || receipt.StorageRadius != 9 {
+				t.Fatalf("receipt from %s, radius %d: want %s, 9", receipt.Storer, receipt.StorageRadius, storerOverlay)
+			}
+		})
+	}
 }
