@@ -196,6 +196,7 @@ type command struct {
 	extraCommands    []*cobra.Command
 	commandFlags     map[string][]func(*pflag.FlagSet)
 	postNodeStart    func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error
+	preNodeShutdown  func() error
 	openStamping     node.OpenStampingFunc
 	rootName         string
 }
@@ -628,6 +629,19 @@ func WithCommandFlags(commandName string, register func(*pflag.FlagSet)) Option 
 func WithPostNodeStart(fn func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error) Option {
 	return func(c *command) {
 		c.postNodeStart = fn
+	}
+}
+
+// WithPreNodeShutdown registers a hook fired when a started node is stopped,
+// before the node shuts down. Use it to stop work that uses the node, such as
+// an API serving requests with the node's stamping state, while the node is
+// still whole: the node closes that state during its shutdown. The hook runs
+// even if the post-node-start hook failed. It may block until that work has
+// stopped; a second interrupt signal ends the wait, as for the node's own
+// shutdown. An error is logged and the node shuts down anyway.
+func WithPreNodeShutdown(fn func() error) Option {
+	return func(c *command) {
+		c.preNodeShutdown = fn
 	}
 }
 

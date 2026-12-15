@@ -143,6 +143,11 @@ func (c *command) initStartCmd() (err error) {
 					go func(beeNode *node.Bee) {
 						defer close(done)
 
+						if c.preNodeShutdown != nil {
+							if err := c.preNodeShutdown(); err != nil {
+								logger.Error(err, "pre node shutdown hook failed")
+							}
+						}
 						if err := beeNode.Shutdown(); err != nil {
 							logger.Error(err, "shutdown failed")
 						}

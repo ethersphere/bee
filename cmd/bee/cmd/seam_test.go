@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
 	"github.com/ethersphere/bee/v2/pkg/node"
+	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -87,5 +88,60 @@ func TestWithPostNodeStartError(t *testing.T) {
 	}
 	if !errors.Is(err, hookErr) {
 		t.Fatalf("got error %v, want it to wrap %v", err, hookErr)
+	}
+}
+
+// TestWithPreNodeShutdown checks that the pre-shutdown hook runs when a
+// started node stops, also after the post-start hook failed, and before the
+// node closes its stamping state.
+func TestWithPreNodeShutdown(t *testing.T) {
+	var (
+		bee           *node.Bee
+		called        bool
+		storeReadErr  error
+		hookErr       = errors.New("hook error")
+		afterShutdown error
+	)
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		cmd.WithArgs("start",
+			"--data-dir", t.TempDir(),
+			"--password", "test",
+			"--mainnet=false",
+			"--network-id", "10",
+			"--node-mode", "ultra-light",
+			"--bootnode", "",
+			"--api-addr", "127.0.0.1:0",
+			"--p2p-addr", "127.0.0.1:0",
+			"--verbosity", "0",
+		),
+		cmd.WithOutput(io.Discard),
+		// A failing post-start hook stops the node at once.
+		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
+			bee = b
+			return hookErr
+		}),
+		cmd.WithPreNodeShutdown(func() error {
+			called = true
+			_, storeReadErr = bee.Stamping.Stamps.Count(&postage.StampIssuerItem{})
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Execute(); !errors.Is(err, hookErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, hookErr)
+	}
+	if !called {
+		t.Fatal("pre node shutdown hook not called")
+	}
+	if storeReadErr != nil {
+		t.Fatalf("stamper store read in the hook: %v; want the node's state still open", storeReadErr)
+	}
+	// The same read fails once the node has shut down: the hook ran first.
+	if _, afterShutdown = bee.Stamping.Stamps.Count(&postage.StampIssuerItem{}); afterShutdown == nil {
+		t.Fatal("stamper store still open after the node stopped; the check above proves nothing")
 	}
 }
