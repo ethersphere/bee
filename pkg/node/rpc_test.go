@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -225,31 +226,40 @@ func TestRPCServiceUploadChunkPushErrors(t *testing.T) {
 	stamp := presignedStamp(t, owner, batch, ch.Address(), 0)
 
 	tests := []struct {
-		name     string
-		result   storer.DirectUploadResult
-		err      error
-		wantCode node.ChunkErrorCode
-		wantErr  error
+		name      string
+		result    storer.DirectUploadResult
+		err       error
+		batchGone bool // the batch is removed while the chunk is pushed
+		wantCode  node.ChunkErrorCode
+		wantErr   []error
 	}{
-		{name: "no node in the neighborhood took it", err: pusher.ErrCouldNotSync, wantCode: node.ChunkErrorUnavailable, wantErr: pusher.ErrCouldNotSync},
-		{name: "timeout", err: context.DeadlineExceeded, wantCode: node.ChunkErrorInternal, wantErr: context.DeadlineExceeded},
-		{name: "neither pushed nor stored", wantCode: node.ChunkErrorInternal, wantErr: node.ErrChunkNotPushed},
+		{name: "no node in the neighborhood took it", err: pusher.ErrCouldNotSync, wantCode: node.ChunkErrorUnavailable, wantErr: []error{pusher.ErrCouldNotSync}},
+		{name: "timeout", err: context.DeadlineExceeded, wantCode: node.ChunkErrorInternal, wantErr: []error{context.DeadlineExceeded}},
+		// The pusher skips a chunk whose batch is gone and reports no error.
+		{name: "batch gone before the push", batchGone: true, wantCode: node.ChunkErrorInvalid, wantErr: []error{node.ErrChunkNotPushed, storage.ErrNotFound}},
+		{name: "neither pushed nor stored, batch still there", wantCode: node.ChunkErrorInternal, wantErr: []error{node.ErrChunkNotPushed}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			batches := maps.Clone(batches)
 			svc := node.NewTestRPCService(node.RPCTestDeps{
 				Batches: batches,
 				Push: func(context.Context, swarm.Chunk) (storer.DirectUploadResult, error) {
+					if tc.batchGone {
+						delete(batches, string(batch.ID))
+					}
 					return tc.result, tc.err
 				},
 				NetworkID: rpcTestNetworkID,
 			})
 			_, err := svc.UploadChunk(t.Context(), ch.Address(), ch.Data(), stamp)
 			assertChunkError(t, err, ch.Address(), tc.wantCode)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("got %v, want it to wrap %v", err, tc.wantErr)
+			for _, want := range tc.wantErr {
+				if !errors.Is(err, want) {
+					t.Fatalf("got %v, want it to wrap %v", err, want)
+				}
 			}
 		})
 	}

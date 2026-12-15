@@ -215,7 +215,11 @@ func (r *rpcService) UploadChunk(ctx context.Context, addr swarm.Address, data, 
 		return receipt, nil
 	default:
 		// The pusher skips a chunk whose batch has gone since the check
-		// above, and reports no error.
+		// above, and reports no error: the stamp is no longer valid, as if
+		// the batch had been unknown from the start.
+		if _, err := r.batches.Get(stamp.BatchID()); errors.Is(err, storage.ErrNotFound) {
+			return nil, invalid(fmt.Errorf("%w: batch gone before the push: %w", ErrChunkNotPushed, err))
+		}
 		return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: ErrChunkNotPushed}
 	}
 }
