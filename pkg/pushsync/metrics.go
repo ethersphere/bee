@@ -35,6 +35,7 @@ type metrics struct {
 	FirstHop                *prometheus.CounterVec
 	FirstHopRecords         prometheus.GaugeFunc
 	FirstHopNeighborhoods   prometheus.GaugeFunc
+	FwdOut                  prometheus.Counter
 }
 
 // newMetrics takes the function that returns the number of neighborhoods and
@@ -199,6 +200,12 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 		}, func() float64 {
 			neighborhoods, _ := firstHopSize()
 			return float64(neighborhoods)
+		}),
+		FwdOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: m.Namespace,
+			Subsystem: subsystem,
+			Name:      "chunk_forward_out",
+			Help:      "Total number of times a chunk was attempted to be forwarded out and away from a closer peer",
 		}),
 	}
 }

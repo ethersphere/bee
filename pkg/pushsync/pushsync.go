@@ -62,6 +62,7 @@ var (
 	ErrOutOfDepthStoring = errors.New("storing outside of the neighborhood")
 	ErrWarmup            = errors.New("node warmup time not complete")
 	ErrShallowReceipt    = errors.New("shallow receipt")
+	ErrFwdOut            = errors.New("chunk forwarded out")
 )
 
 type PushSyncer interface {
@@ -304,6 +305,18 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 	if ps.topologyDriver.IsReachable() && swarm.Proximity(ps.address.Bytes(), chunkAddress.Bytes()) >= rad {
 		stored, reason = true, "is within AOR"
 		return store(ctx)
+	}
+
+	if p.FullNode {
+		closer, err := p.Address.Closer(chunk.Address(), ps.address)
+		if err != nil {
+			return fmt.Errorf("closer: %w", err)
+		}
+		// peer is closer to the chunk than us, it tried to forward away.
+		if closer {
+			ps.metrics.FwdOut.Inc()
+			return ErrFwdOut
+		}
 	}
 
 	switch receipt, err := ps.pushToClosest(ctx, chunk, false); {

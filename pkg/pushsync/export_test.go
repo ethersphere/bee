@@ -36,6 +36,10 @@ func (ps *PushSync) FirstHopCount(source, result string) float64 {
 	return counterValue(ps.metrics.FirstHop.WithLabelValues(source, result))
 }
 
+func (ps *PushSync) FwdOutCount() float64 {
+	return counterValue(ps.metrics.FwdOut)
+}
+
 func counterValue(c prometheus.Counter) float64 {
 	var m dto.Metric
 	if err := c.Write(&m); err != nil {
