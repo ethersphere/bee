@@ -30,6 +30,7 @@ type RPCTestDeps struct {
 	Push     func(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
 	Batches  interface {
 		Get(id []byte) (*postage.Batch, error)
+		GetChainState() *postage.ChainState
 	}
 	Signer    crypto.Signer
 	Nonce     []byte

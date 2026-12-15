@@ -9,6 +9,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"maps"
+	"math"
+	"math/big"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -297,6 +299,20 @@ func (m batchMap) Get(id []byte) (*postage.Batch, error) {
 	return b, nil
 }
 
+// GetChainState is a chain far past every test batch's start, with nothing
+// paid out yet: every batch in the map is usable.
+func (batchMap) GetChainState() *postage.ChainState {
+	return &postage.ChainState{Block: math.MaxUint64, TotalAmount: big.NewInt(0)}
+}
+
+// chainBatches are batches checked against a given chain state.
+type chainBatches struct {
+	batchMap
+	cs *postage.ChainState
+}
+
+func (b chainBatches) GetChainState() *postage.ChainState { return b.cs }
+
 func newTestSigner(t *testing.T) crypto.Signer {
 	t.Helper()
 
@@ -465,6 +481,65 @@ func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
 			}
 			if !receipt.Storer.Equal(storerOverlay) || receipt.StorageRadius != 9 {
 				t.Fatalf("receipt from %s, radius %d: want %s, 9", receipt.Storer, receipt.StorageRadius, storerOverlay)
+			}
+		})
+	}
+}
+
+// TestRPCServiceUploadChunkBatchUsable checks that Put pushes only with a
+// batch bee would stamp with itself: one at least 10 blocks old, so the
+// network has seen it, and not expired. Any other is INVALID and nothing is
+// pushed.
+func TestRPCServiceUploadChunkBatchUsable(t *testing.T) {
+	t.Parallel()
+
+	const head = 1000
+	cs := &postage.ChainState{Block: head, TotalAmount: big.NewInt(500)}
+	owner := newTestSigner(t)
+	ch := testingc.GenerateTestRandomChunk()
+	errPushed := errors.New("pushed")
+
+	tests := []struct {
+		name   string
+		start  uint64
+		value  int64
+		usable bool
+	}{
+		{name: "10 blocks old", start: head - 10, value: 501, usable: true},
+		{name: "9 blocks old", start: head - 9, value: 501},
+		{name: "created after the chain head", start: head + 1, value: 501},
+		{name: "expired", start: head - 10, value: 500},
+		{name: "spent past expiry", start: head - 10, value: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			batch := testingpostage.MustNewBatch(
+				testingpostage.WithOwner(ethAddress(t, owner)),
+				testingpostage.WithStart(tc.start),
+				testingpostage.WithValue(tc.value),
+			)
+			svc := node.NewTestRPCService(node.RPCTestDeps{
+				Batches: chainBatches{batchMap{string(batch.ID): batch}, cs},
+				Push: func(context.Context, swarm.Chunk) (storer.DirectUploadResult, error) {
+					if !tc.usable {
+						t.Error("chunk with an unusable batch was pushed")
+					}
+					return storer.DirectUploadResult{}, errPushed
+				},
+				NetworkID: rpcTestNetworkID,
+			})
+			_, err := svc.UploadChunk(t.Context(), ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
+			if tc.usable {
+				if !errors.Is(err, errPushed) {
+					t.Fatalf("got %v, want the chunk pushed", err)
+				}
+				return
+			}
+			assertChunkError(t, err, ch.Address(), node.ChunkErrorInvalid)
+			if !errors.Is(err, postage.ErrNotUsable) {
+				t.Fatalf("got %v, want it to wrap %v", err, postage.ErrNotUsable)
 			}
 		})
 	}

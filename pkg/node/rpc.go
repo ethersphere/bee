@@ -120,9 +120,11 @@ type rpcPusher interface {
 	DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
 }
 
-// rpcBatches looks up the batches the node knows.
+// rpcBatches looks up the batches the node knows, and the chain state they
+// are checked against.
 type rpcBatches interface {
 	Get(id []byte) (*postage.Batch, error)
+	GetChainState() *postage.ChainState
 }
 
 // rpcSelf is what the service needs of the node to sign a receipt for a
@@ -182,6 +184,15 @@ func (r *rpcService) UploadChunk(ctx context.Context, addr swarm.Address, data, 
 			return nil, invalid(fmt.Errorf("get batch: %w", err))
 		}
 		return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: fmt.Errorf("get batch: %w", err)}
+	}
+	// Only a batch bee would stamp with itself: one the network has had time
+	// to see, and not expired (the batch store evicts it soon).
+	cs := r.batches.GetChainState()
+	if !postage.BatchUsable(cs, batch.Start) {
+		return nil, invalid(fmt.Errorf("batch too new: %w", postage.ErrNotUsable))
+	}
+	if cs.TotalAmount != nil && batch.Value.Cmp(cs.TotalAmount) <= 0 {
+		return nil, invalid(fmt.Errorf("batch expired: %w", postage.ErrNotUsable))
 	}
 	// The signer first, as bee's POST /chunks checks it, then the bucket and
 	// index too, so a stamp the network would reject is not pushed.
