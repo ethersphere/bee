@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	testingc "github.com/ethersphere/bee/v2/pkg/storage/testing"
+	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -254,7 +256,8 @@ func TestWithOpenStampingError(t *testing.T) {
 // TestNodeUploads checks that node.Bee.Uploads is the node's own upload
 // store: a chunk put in a session under a new tag is counted in that tag
 // (pushing it is the pusher's job, later), an unknown tag is not found, and
-// the chunk is in the store the node's RPC service reads from.
+// the chunk is in the store the node's RPC service reads from; the tag is
+// listed and can be deleted, as bee's tag API needs.
 func TestNodeUploads(t *testing.T) {
 	stopErr := errors.New("stop")
 	ch := testingc.GenerateTestRandomChunk()
@@ -313,6 +316,19 @@ func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	}
 	if !bytes.Equal(read.Data(), ch.Data()) {
 		return errors.New("read back other data")
+	}
+	listed, err := b.Uploads.ListSessions(ctx, 0, 0, 100)
+	if err != nil {
+		return fmt.Errorf("list sessions: %w", err)
+	}
+	if !slices.ContainsFunc(listed, func(s storer.SessionInfo) bool { return s.TagID == tag.TagID }) {
+		return fmt.Errorf("tag %d not listed in %v", tag.TagID, listed)
+	}
+	if err := b.Uploads.DeleteSession(tag.TagID); err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	if _, err := b.Uploads.Session(tag.TagID); !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("deleted tag: got %w, want storage.ErrNotFound", err)
 	}
 	return nil
 }
