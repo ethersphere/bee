@@ -107,6 +107,9 @@ type Bee struct {
 	// Uploads is the node's upload store and tags, for embedding programs
 	// that serve deferred and pinned uploads. It is set once NewBee returns.
 	Uploads Uploads
+	// Stewardship is the node's network retrievability check, for embedding
+	// programs that serve GET /stewardship. It is set once NewBee returns.
+	Stewardship Stewardship
 
 	logger                   log.Logger
 	p2pService               io.Closer
@@ -1548,6 +1551,7 @@ func NewBee(
 
 	feedFactory := factory.New(localStore.Download(true))
 	steward := steward.New(localStore, retrieval, localStore.Cache())
+	b.Stewardship = steward
 
 	extraOpts := api.ExtraOptions{
 		Pingpong:        pingPong,

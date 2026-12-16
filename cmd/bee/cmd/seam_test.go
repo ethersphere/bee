@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
+	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -312,6 +313,64 @@ func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	}
 	if !bytes.Equal(read.Data(), ch.Data()) {
 		return errors.New("read back other data")
+	}
+	return nil
+}
+
+// TestNodeStewardship checks that a started node gives embedding programs its
+// retrievability check, and that the check asks the network only: a chunk the
+// node holds itself, with no peers to fetch it from, is not retrievable.
+func TestNodeStewardship(t *testing.T) {
+	stopErr := errors.New("stop")
+	ch := testingc.GenerateTestRandomChunk()
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(ctx context.Context, b *node.Bee, _ *viper.Viper) error {
+			checkErr = checkStewardship(ctx, b, ch)
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+}
+
+func checkStewardship(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
+	if b.Stewardship == nil {
+		return errors.New("node.Stewardship not set")
+	}
+	tag, err := b.Uploads.NewSession()
+	if err != nil {
+		return fmt.Errorf("new session: %w", err)
+	}
+	session, err := b.Uploads.Upload(ctx, false, tag.TagID)
+	if err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	if err := session.Put(ctx, ch); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+	if err := session.Done(ch.Address()); err != nil {
+		return fmt.Errorf("done: %w", err)
+	}
+	if _, err := b.RPCService.RetrieveChunk(ctx, ch.Address(), true); err != nil {
+		return fmt.Errorf("the chunk is not in the local store: %w", err)
+	}
+	ok, err := b.Stewardship.IsRetrievable(ctx, ch.Address(), redundancy.NONE)
+	if err != nil {
+		return fmt.Errorf("is retrievable: %w", err)
+	}
+	if ok {
+		return errors.New("a chunk only in the local store is retrievable; want the network asked only")
 	}
 	return nil
 }
