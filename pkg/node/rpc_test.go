@@ -36,7 +36,7 @@ import (
 
 const rpcTestNetworkID = 10
 
-func TestRPCServiceRetrieveChunk(t *testing.T) {
+func TestRPCServiceGet(t *testing.T) {
 	t.Parallel()
 
 	store := inmemchunkstore.New()
@@ -53,32 +53,30 @@ func TestRPCServiceRetrieveChunk(t *testing.T) {
 		},
 	})
 
-	for _, noCache := range []bool{false, true} {
-		got, err := svc.RetrieveChunk(t.Context(), ch.Address(), noCache)
-		if err != nil {
-			t.Fatalf("no_cache=%t: retrieve: %v", noCache, err)
-		}
-		if !got.Equal(ch) {
-			t.Fatalf("no_cache=%t: got a different chunk", noCache)
-		}
-		if cache := <-caches; cache == noCache {
-			t.Fatalf("no_cache=%t: download used cache=%t", noCache, cache)
-		}
+	got, err := svc.Get(t.Context(), ch.Address())
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if !got.Equal(ch) {
+		t.Fatal("got a different chunk")
+	}
+	if cache := <-caches; !cache {
+		t.Fatal("get read without the cache, want it cached as bee does by default")
 	}
 
 	missing := testingc.GenerateTestRandomChunk().Address()
-	_, err := svc.RetrieveChunk(t.Context(), missing, false)
+	_, err = svc.Get(t.Context(), missing)
 	<-caches
 	assertChunkError(t, err, missing, node.ChunkErrorNotFound)
 	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("missing chunk: got %v, want it to wrap %v", err, storage.ErrNotFound)
 	}
 
-	_, err = svc.RetrieveChunk(t.Context(), swarm.ZeroAddress, false)
+	_, err = svc.Get(t.Context(), swarm.ZeroAddress)
 	assertChunkError(t, err, swarm.ZeroAddress, node.ChunkErrorInvalid)
 }
 
-func TestRPCServiceRetrieveChunkNoPeer(t *testing.T) {
+func TestRPCServiceGetNoPeer(t *testing.T) {
 	t.Parallel()
 
 	svc := node.NewTestRPCService(node.RPCTestDeps{
@@ -89,11 +87,11 @@ func TestRPCServiceRetrieveChunkNoPeer(t *testing.T) {
 		},
 	})
 	addr := testingc.GenerateTestRandomChunk().Address()
-	_, err := svc.RetrieveChunk(t.Context(), addr, false)
+	_, err := svc.Get(t.Context(), addr)
 	assertChunkError(t, err, addr, node.ChunkErrorUnavailable)
 }
 
-func TestRPCServiceUploadChunk(t *testing.T) {
+func TestRPCServicePut(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -152,7 +150,7 @@ func TestRPCServiceUploadChunk(t *testing.T) {
 				Radius:    4,
 			})
 
-			receipt, err := svc.UploadChunk(t.Context(), addr, tc.chunk.Data(), stamp)
+			receipt, err := svc.Put(t.Context(), addr, tc.chunk.Data(), stamp)
 			if err != nil {
 				t.Fatalf("upload: %v", err)
 			}
@@ -179,7 +177,7 @@ func TestRPCServiceUploadChunk(t *testing.T) {
 	}
 }
 
-func TestRPCServiceUploadChunkInvalid(t *testing.T) {
+func TestRPCServicePutInvalid(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -218,13 +216,13 @@ func TestRPCServiceUploadChunkInvalid(t *testing.T) {
 				},
 				NetworkID: rpcTestNetworkID,
 			})
-			_, err := svc.UploadChunk(t.Context(), tc.addr, tc.data, tc.stamp)
+			_, err := svc.Put(t.Context(), tc.addr, tc.data, tc.stamp)
 			assertChunkError(t, err, tc.addr, node.ChunkErrorInvalid)
 		})
 	}
 }
 
-func TestRPCServiceUploadChunkPushErrors(t *testing.T) {
+func TestRPCServicePutPushErrors(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -262,7 +260,7 @@ func TestRPCServiceUploadChunkPushErrors(t *testing.T) {
 				},
 				NetworkID: rpcTestNetworkID,
 			})
-			_, err := svc.UploadChunk(t.Context(), ch.Address(), ch.Data(), stamp)
+			_, err := svc.Put(t.Context(), ch.Address(), ch.Data(), stamp)
 			assertChunkError(t, err, ch.Address(), tc.wantCode)
 			for _, want := range tc.wantErr {
 				if !errors.Is(err, want) {
@@ -366,13 +364,13 @@ func presignedStamp(t *testing.T, signer crypto.Signer, batch *postage.Batch, ad
 	return stamp
 }
 
-// TestRPCServiceUploadChunkReceiptOutsideRadius checks the SWIP's third test
+// TestRPCServicePutReceiptOutsideRadius checks the SWIP's third test
 // case through the node's own storer and pusher, with only push sync faked:
 // a put whose receipts come from outside the storage radius fails with
 // UNAVAILABLE once the pusher's retries are spent, and so does one that no
 // node in the neighborhood takes. A put that gets one shallow receipt and
 // then one from the neighborhood succeeds.
-func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
+func TestRPCServicePutReceiptOutsideRadius(t *testing.T) {
 	t.Parallel()
 
 	const retries = 3
@@ -461,7 +459,7 @@ func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
 			ch := testingc.GenerateTestRandomChunk()
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			receipt, err := svc.UploadChunk(ctx, ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
+			receipt, err := svc.Put(ctx, ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
 
 			if got := pushes.Load(); got != tc.wantPushs {
 				t.Errorf("pushed %d times, want %d", got, tc.wantPushs)
@@ -477,7 +475,7 @@ func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("UploadChunk: %v", err)
+				t.Fatalf("Put: %v", err)
 			}
 			if !receipt.Storer.Equal(storerOverlay) || receipt.StorageRadius != 9 {
 				t.Fatalf("receipt from %s, radius %d: want %s, 9", receipt.Storer, receipt.StorageRadius, storerOverlay)
@@ -486,11 +484,11 @@ func TestRPCServiceUploadChunkReceiptOutsideRadius(t *testing.T) {
 	}
 }
 
-// TestRPCServiceUploadChunkBatchUsable checks that Put pushes only with a
+// TestRPCServicePutBatchUsable checks that Put pushes only with a
 // batch bee would stamp with itself: one at least 10 blocks old, so the
 // network has seen it, and not expired. Any other is INVALID and nothing is
 // pushed.
-func TestRPCServiceUploadChunkBatchUsable(t *testing.T) {
+func TestRPCServicePutBatchUsable(t *testing.T) {
 	t.Parallel()
 
 	const head = 1000
@@ -530,7 +528,7 @@ func TestRPCServiceUploadChunkBatchUsable(t *testing.T) {
 				},
 				NetworkID: rpcTestNetworkID,
 			})
-			_, err := svc.UploadChunk(t.Context(), ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
+			_, err := svc.Put(t.Context(), ch.Address(), ch.Data(), presignedStamp(t, owner, batch, ch.Address(), 0))
 			if tc.usable {
 				if !errors.Is(err, errPushed) {
 					t.Fatalf("got %v, want the chunk pushed", err)

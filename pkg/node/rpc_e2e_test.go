@@ -149,9 +149,9 @@ func TestRPCServiceEndToEnd(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 
-			receipt, err := svc.UploadChunk(ctx, ch.Address(), ch.Data(), stamp)
+			receipt, err := svc.Put(ctx, ch.Address(), ch.Data(), stamp)
 			if err != nil {
-				t.Fatalf("UploadChunk: %v", err)
+				t.Fatalf("Put: %v", err)
 			}
 
 			wantStorer := storerNode
@@ -188,13 +188,29 @@ func TestRPCServiceEndToEnd(t *testing.T) {
 
 			// Get returns it unchanged: from the peer through retrieval, or
 			// from the node's own reserve.
-			for _, noCache := range []bool{true, false} {
-				got, err := svc.RetrieveChunk(ctx, ch.Address(), noCache)
-				if err != nil {
-					t.Fatalf("RetrieveChunk (noCache %t): %v", noCache, err)
-				}
-				if !got.Address().Equal(ch.Address()) || !bytes.Equal(got.Data(), ch.Data()) {
-					t.Fatalf("RetrieveChunk (noCache %t) returned other data", noCache)
+			got, err = svc.Get(ctx, ch.Address())
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if !got.Address().Equal(ch.Address()) || !bytes.Equal(got.Data(), ch.Data()) {
+				t.Fatal("Get returned other data")
+			}
+			// A chunk Get fetched from a peer is kept in the local cache, as
+			// bee does by default; the cache write is asynchronous.
+			if !tc.self {
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					has, err := uploader.db.ChunkStore().Has(ctx, ch.Address())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if has {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the uploader did not cache the chunk Get fetched from a peer")
+					}
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 		})

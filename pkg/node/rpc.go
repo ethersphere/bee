@@ -26,20 +26,21 @@ import (
 // such as the envelope. They receive it through Bee.RPCService after the node
 // has started and call it directly, without going over the HTTP API.
 //
-// The chunk methods follow the Chunk RPC SWIP: RetrieveChunk and UploadChunk,
-// an upload receipt, and errors that carry a ChunkErrorCode.
+// The chunk methods follow the Chunk RPC SWIP: Get and Put, an upload
+// receipt, and errors that carry a ChunkErrorCode.
 type RPCService interface {
-	// RetrieveChunk returns the chunk with the given address, from the local
-	// store or, if it isn't there, from the network. With noCache, a chunk
-	// fetched from the network is not kept in the local cache.
-	RetrieveChunk(ctx context.Context, addr swarm.Address, noCache bool) (swarm.Chunk, error)
+	// Get returns the chunk with the given address, from the local store or,
+	// if it isn't there, from the network. A chunk fetched from the network
+	// is kept in the local cache, as bee does by default. The SWIP leaves
+	// caching control for later.
+	Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, error)
 
-	// UploadChunk pushes a chunk that the caller has already stamped. data is
+	// Put pushes a chunk that the caller has already stamped. data is
 	// the chunk data (span and payload for a CAC; id, signature, span and
 	// payload for a SOC) and must be valid for addr. stamp is the serialized
 	// postage stamp, which must be valid for addr and a batch the node knows.
 	// It returns once a storer within its storage radius has taken the chunk.
-	UploadChunk(ctx context.Context, addr swarm.Address, data, stamp []byte) (*UploadReceipt, error)
+	Put(ctx context.Context, addr swarm.Address, data, stamp []byte) (*UploadReceipt, error)
 }
 
 // UploadReceipt is the proof that a storer took custody of an uploaded chunk.
@@ -149,18 +150,18 @@ func newRPCService(download rpcGetter, pusher rpcPusher, batches rpcBatches, sel
 	return &rpcService{download: download, pusher: pusher, batches: batches, self: self}
 }
 
-func (r *rpcService) RetrieveChunk(ctx context.Context, addr swarm.Address, noCache bool) (swarm.Chunk, error) {
+func (r *rpcService) Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, error) {
 	if !addr.IsValidNonEmpty() {
 		return nil, &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: ErrChunkInvalidAddress}
 	}
-	ch, err := r.download(!noCache).Get(ctx, addr)
+	ch, err := r.download(true).Get(ctx, addr)
 	if err != nil {
 		return nil, &ChunkError{Address: addr, Code: retrieveErrorCode(err), Err: err}
 	}
 	return ch, nil
 }
 
-func (r *rpcService) UploadChunk(ctx context.Context, addr swarm.Address, data, stampBytes []byte) (*UploadReceipt, error) {
+func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampBytes []byte) (*UploadReceipt, error) {
 	invalid := func(err error) error {
 		return &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: err}
 	}

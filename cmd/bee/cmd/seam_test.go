@@ -307,7 +307,7 @@ func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	if got.Split != 1 || !got.Address.Equal(ch.Address()) {
 		return fmt.Errorf("tag split %d, root %s: want one chunk split, root %s", got.Split, got.Address, ch.Address())
 	}
-	read, err := b.RPCService.RetrieveChunk(ctx, ch.Address(), true)
+	read, err := b.RPCService.Get(ctx, ch.Address())
 	if err != nil {
 		return fmt.Errorf("read back through the rpc service: %w", err)
 	}
@@ -362,7 +362,7 @@ func checkStewardship(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	if err := session.Done(ch.Address()); err != nil {
 		return fmt.Errorf("done: %w", err)
 	}
-	if _, err := b.RPCService.RetrieveChunk(ctx, ch.Address(), true); err != nil {
+	if _, err := b.RPCService.Get(ctx, ch.Address()); err != nil {
 		return fmt.Errorf("the chunk is not in the local store: %w", err)
 	}
 	ok, err := b.Stewardship.IsRetrievable(ctx, ch.Address(), redundancy.NONE)
