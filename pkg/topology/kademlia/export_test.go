@@ -37,6 +37,11 @@ type (
 	ExcludeFunc     = excludeFunc
 )
 
+// WaitNextAttempts returns the failed connection attempts recorded for addr.
+func (k *Kad) WaitNextAttempts(addr swarm.Address) int {
+	return k.waitNext.Attempts(addr)
+}
+
 func (k *Kad) IsWithinConnectionDepth(addr swarm.Address) bool {
 	return swarm.Proximity(k.base.Bytes(), addr.Bytes()) >= k.ConnectionDepth()
 }

@@ -596,6 +596,23 @@ func createService(
 ) (*storageincentives.Agent, error) {
 	t.Helper()
 
+	return createServiceWithContracts(t, addr, backend, redistribution.Single(contract), blocksPerRound, blocksPerPhase, radius, doubling, feePriority, isReserveSynced...)
+}
+
+func createServiceWithContracts(
+	t *testing.T,
+	addr swarm.Address,
+	backend storageincentives.ChainBackend,
+	contracts redistribution.Contracts,
+	blocksPerRound uint64,
+	blocksPerPhase uint64,
+	radius uint8,
+	doubling uint8,
+	feePriority int,
+	isReserveSynced ...func(uint8) bool,
+) (*storageincentives.Agent, error) {
+	t.Helper()
+
 	postageContract := contractMock.New(contractMock.WithExpiresBatchesFunc(func(context.Context) error {
 		return nil
 	}),
@@ -618,7 +635,7 @@ func createService(
 	return storageincentives.New(
 		addr, common.Address{},
 		backend,
-		redistribution.Single(contract),
+		contracts,
 		postageContract,
 		stakingContract,
 		reserve,

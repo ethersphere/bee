@@ -116,3 +116,7 @@ func NewPutHandshakeAddressTestService(logger log.Logger, book addressbook.GetPu
 		chequebookStorer: storer,
 	}
 }
+
+var PickLightNodeToEvict = pickLightNodeToEvict
+
+var IPSource = ipSource

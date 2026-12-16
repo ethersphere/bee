@@ -192,6 +192,7 @@ func TestRedistributionVersionSchedule(t *testing.T) {
 			vs:   config.Mainnet.RedistributionVersions,
 			want: []version{
 				{address: common.HexToAddress("0x5069cdfB3D9E56d23B1cAeE83CE6109A7E4fd62d")},
+				{address: common.HexToAddress("0xf33A7b949C077b5c88534180B84876E07F8A4d06"), fromRound: 329983},
 			},
 		},
 		{

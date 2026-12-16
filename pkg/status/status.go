@@ -7,6 +7,7 @@ package status
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/ethersphere/bee/v2/pkg/log"
@@ -171,6 +172,11 @@ func (s *Service) PeerSnapshot(ctx context.Context, peer swarm.Address) (*Snapsh
 	ss := new(pb.Snapshot)
 	if err := r.ReadMsgWithContext(ctx, ss); err != nil {
 		return nil, fmt.Errorf("read message failed: %w", err)
+	}
+	// The rate comes from the peer; NaN and infinities cannot be encoded as
+	// JSON and would fail every API response that includes this snapshot.
+	if math.IsNaN(ss.PullsyncRate) || math.IsInf(ss.PullsyncRate, 0) {
+		ss.PullsyncRate = 0
 	}
 	return (*Snapshot)(ss), nil
 }

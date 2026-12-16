@@ -32,6 +32,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/jsonhttp"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/manifest"
+	"github.com/ethersphere/bee/v2/pkg/manifest/mantaray"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -190,6 +191,12 @@ func (s *Service) fileUploadHandler(
 	}{}
 	if response := s.mapStructure(r.URL.Query(), &queries); response != nil {
 		response("invalid query params", logger, w)
+		return
+	}
+	// reject before the body is stored and stamped
+	if len(queries.FileName) > mantaray.MaxPathLength {
+		logger.Debug("file name too long", "file_name_length", len(queries.FileName))
+		jsonhttp.BadRequest(w, "file name too long")
 		return
 	}
 
