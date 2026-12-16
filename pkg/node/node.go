@@ -110,6 +110,10 @@ type Bee struct {
 	// Stewardship is the node's network retrievability check, for embedding
 	// programs that serve GET /stewardship. It is set once NewBee returns.
 	Stewardship Stewardship
+	// AccessControl is the node's access control (ACT), for embedding
+	// programs that serve ACT uploads and downloads. It is set once NewBee
+	// returns.
+	AccessControl *AccessControl
 
 	logger                   log.Logger
 	p2pService               io.Closer
@@ -987,6 +991,7 @@ func NewBee(
 	actLogic := accesscontrol.NewLogic(session)
 	accesscontrol := accesscontrol.NewController(actLogic)
 	b.accesscontrolCloser = accesscontrol
+	b.AccessControl = &AccessControl{Controller: accesscontrol, Publisher: publicKey}
 
 	var (
 		syncErr    atomic.Value

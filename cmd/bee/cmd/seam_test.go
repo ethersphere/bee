@@ -15,12 +15,17 @@ import (
 	"testing"
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
+	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
+	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
+	"github.com/ethersphere/bee/v2/pkg/file/pipeline"
+	"github.com/ethersphere/bee/v2/pkg/file/pipeline/builder"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	testingc "github.com/ethersphere/bee/v2/pkg/storage/testing"
 	"github.com/ethersphere/bee/v2/pkg/storer"
+	mockstorer "github.com/ethersphere/bee/v2/pkg/storer/mock"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -387,6 +392,65 @@ func checkStewardship(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	}
 	if ok {
 		return errors.New("a chunk only in the local store is retrievable; want the network asked only")
+	}
+	return nil
+}
+
+// TestNodeAccessControl checks that a started node gives embedding programs
+// its access control with the node's key as publisher: the publisher is the
+// key the node signs with, and a reference encrypted for it decrypts again.
+func TestNodeAccessControl(t *testing.T) {
+	stopErr := errors.New("stop")
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(ctx context.Context, b *node.Bee, _ *viper.Viper) error {
+			checkErr = checkAccessControl(ctx, b)
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+}
+
+func checkAccessControl(ctx context.Context, b *node.Bee) error {
+	if b.AccessControl == nil || b.AccessControl.Controller == nil {
+		return errors.New("node.AccessControl not set")
+	}
+	key, err := b.Stamping.Signer.PublicKey()
+	if err != nil {
+		return fmt.Errorf("node key: %w", err)
+	}
+	if b.AccessControl.Publisher == nil || !b.AccessControl.Publisher.Equal(key) {
+		return errors.New("access control publisher is not the node key")
+	}
+
+	st := mockstorer.New()
+	ls := loadsave.New(st.ChunkStore(), st.Cache(), func() pipeline.Interface {
+		return builder.NewPipelineBuilder(ctx, st.Cache(), false, redundancy.NONE)
+	}, redundancy.DefaultDownloadLevel)
+	// ACT encrypts references of encrypted content only: an address and a
+	// key, 64 bytes.
+	ref := swarm.NewAddress(append(testingc.GenerateTestRandomChunk().Address().Bytes(), testingc.GenerateTestRandomChunk().Address().Bytes()...))
+	_, history, encrypted, err := b.AccessControl.UploadHandler(ctx, ls, ref, b.AccessControl.Publisher, swarm.ZeroAddress)
+	if err != nil {
+		return fmt.Errorf("upload handler: %w", err)
+	}
+	got, err := b.AccessControl.DownloadHandler(ctx, ls, encrypted, b.AccessControl.Publisher, history, accesscontrol.LatestTimestamp)
+	if err != nil {
+		return fmt.Errorf("download handler: %w", err)
+	}
+	if !got.Equal(ref) {
+		return fmt.Errorf("decrypted %s, want %s", got, ref)
 	}
 	return nil
 }
