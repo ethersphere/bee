@@ -31,6 +31,8 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/pushsync"
 	"github.com/ethersphere/bee/v2/pkg/pushsync/pb"
 	"github.com/ethersphere/bee/v2/pkg/soc"
+	soctesting "github.com/ethersphere/bee/v2/pkg/soc/testing"
+	"github.com/ethersphere/bee/v2/pkg/spinlock"
 	stabilmock "github.com/ethersphere/bee/v2/pkg/stabilization/mock"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	testingc "github.com/ethersphere/bee/v2/pkg/storage/testing"
@@ -1963,4 +1965,193 @@ func TestHandlerRejectsForwardAway(t *testing.T) {
 			wantDispatches(t, storer.unwraps, 1)
 		})
 	}
+}
+
+// TestForwardLoopRejected builds a forwarding loop, as older nodes create when
+// they forward a chunk away from it:
+//
+//	origin -> A -> B -> C -> A
+//
+// B forwards away to C, and C, like an older node, does not reject the
+// delivery as forwarded away (B is seen as a light node, which skips that
+// check). C forwards towards the chunk to A, so A sees a valid hop and must
+// reject the copy because it is already forwarding it. The error travels
+// back to the origin, and every key is released once the forwards are done.
+func TestForwardLoopRejected(t *testing.T) {
+	t.Parallel()
+
+	chunk := testingc.FixtureChunk("7000")
+
+	var (
+		// distances to the chunk 0x70…: origin 0x70, A 0x20, B 0x10, C 0x30
+		origin   = swarm.MustParseHexAddress("0000000000000000000000000000000000000000000000000000000000000000")
+		peerA    = swarm.MustParseHexAddress("5000000000000000000000000000000000000000000000000000000000000000")
+		peerB    = swarm.MustParseHexAddress("6000000000000000000000000000000000000000000000000000000000000000")
+		peerC    = swarm.MustParseHexAddress("4000000000000000000000000000000000000000000000000000000000000000")
+		radius   = uint8(8) // keeps the chunk outside every node's neighborhood
+		recordA  = streamtest.New(streamtest.WithBaseAddr(peerA))
+		recordB  = streamtest.New(streamtest.WithBaseAddr(peerB), streamtest.WithLightNode())
+		recordC  = streamtest.New(streamtest.WithBaseAddr(peerC))
+		psA, _   = createPushSyncNodeWithRadius(t, peerA, defaultPrices, recordA, nil, defaultSigner(chunk), radius, mock.WithPeers(peerB))
+		psB, _   = createPushSyncNodeWithRadius(t, peerB, defaultPrices, recordB, nil, defaultSigner(chunk), radius, mock.WithPeers(peerC))
+		psC, _   = createPushSyncNodeWithRadius(t, peerC, defaultPrices, recordC, nil, defaultSigner(chunk), radius, mock.WithPeers(peerA))
+		recordO  = streamtest.New(streamtest.WithProtocols(psA.Protocol()), streamtest.WithBaseAddr(origin))
+		psOri, _ = createPushSyncNodeWithRadius(t, origin, defaultPrices, recordO, nil, defaultSigner(chunk), radius, mock.WithPeers(peerA))
+	)
+	recordA.SetProtocols(psB.Protocol())
+	recordB.SetProtocols(psC.Protocol())
+	recordC.SetProtocols(psA.Protocol())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, err := psOri.PushChunkToClosest(ctx, chunk); err == nil {
+		t.Fatal("expected the push to end with an error")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the loop was not broken before the timeout")
+	}
+
+	// C forwarded the chunk back to A, and A refused it.
+	records := recordC.WaitRecords(t, peerA, pushsync.ProtocolName, pushsync.ProtocolVersion, pushsync.StreamName, 1, 5)
+	if err := records[0].Err(); !errors.Is(err, pushsync.ErrChunkInflight) {
+		t.Fatalf("got error %v, want %v", err, pushsync.ErrChunkInflight)
+	}
+
+	for _, n := range []struct {
+		name string
+		ps   *pushsync.PushSync
+		want float64
+	}{{"A", psA, 1}, {"B", psB, 0}, {"C", psC, 0}} {
+		if got := n.ps.InflightRejectedCount(); got != n.want {
+			t.Fatalf("rejections on %s: got %v, want %v", n.name, got, n.want)
+		}
+		if got := n.ps.FwdOutCount(); got != 0 {
+			t.Fatalf("forward out rejections on %s: got %v, want 0", n.name, got)
+		}
+	}
+
+	// the keys are released once the handlers and their forwards are done
+	err := spinlock.Wait(5*time.Second, func() bool {
+		return psA.InflightLen() == 0 && psB.InflightLen() == 0 && psC.InflightLen() == 0
+	})
+	if err != nil {
+		t.Fatalf("inflight keys not released: A %d, B %d, C %d", psA.InflightLen(), psB.InflightLen(), psC.InflightLen())
+	}
+}
+
+// TestForwardInflightKey pushes two copies of a chunk through one forwarder at
+// the same time. The forwarder refuses the second copy only when it is the
+// same chunk with the same stamp; another stamp or another payload of the same
+// SOC must be forwarded too.
+//
+//	origin -> forwarder -> storer
+func TestForwardInflightKey(t *testing.T) {
+	t.Parallel()
+
+	key, err := crypto.DecodeSecp256k1PrivateKey(append([]byte{2}, make([]byte, 31)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := postagetesting.MustNewStamp()
+	socA := soctesting.GenerateMockSOCWithKey(t, []byte("first payload"), key).Chunk().WithStamp(stamp)
+	socB := soctesting.GenerateMockSOCWithKey(t, []byte("second payload"), key).Chunk().WithStamp(stamp)
+	if !socA.Address().Equal(socB.Address()) {
+		t.Fatal("want both SOCs at the same address")
+	}
+
+	cac := testingc.FixtureChunk("7000")
+	cacOtherStamp := swarm.NewChunk(cac.Address(), cac.Data()).WithStamp(postagetesting.MustNewStamp())
+
+	for _, tc := range []struct {
+		name           string
+		first, second  swarm.Chunk
+		wantRejected   float64
+		wantDeliveries int32
+	}{
+		{name: "same chunk and stamp", first: cac, second: cac, wantRejected: 1, wantDeliveries: 1},
+		{name: "same chunk with another stamp", first: cac, second: cacOtherStamp, wantRejected: 0, wantDeliveries: 2},
+		{name: "same soc address with another payload", first: socA, second: socB, wantRejected: 0, wantDeliveries: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				origin    = swarm.MustParseHexAddress("0000000000000000000000000000000000000000000000000000000000000000")
+				forwarder = swarm.MustParseHexAddress("5000000000000000000000000000000000000000000000000000000000000000")
+				storer    = swarm.MustParseHexAddress("6000000000000000000000000000000000000000000000000000000000000000")
+			)
+
+			// the storer's radius of 0 puts every chunk in its neighborhood; the
+			// forwarder's radius keeps every chunk out of its own.
+			psStorer, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, defaultSigner(tc.first), 0, mock.WithClosestPeerErr(topology.ErrWantSelf))
+			arrivals, release, storerProtocol := gateProtocol(psStorer.Protocol(), 2)
+			t.Cleanup(release)
+
+			forwarderRecorder := streamtest.New(streamtest.WithProtocols(storerProtocol), streamtest.WithBaseAddr(forwarder))
+			psForwarder, _ := createPushSyncNodeWithRadius(t, forwarder, defaultPrices, forwarderRecorder, nil, defaultSigner(tc.first), swarm.MaxPO, mock.WithPeers(storer))
+
+			originRecorder := streamtest.New(streamtest.WithProtocols(psForwarder.Protocol()), streamtest.WithBaseAddr(origin))
+			psOrigin, _ := createPushSyncNodeWithRadius(t, origin, defaultPrices, originRecorder, nil, defaultSigner(tc.first), 0, mock.WithPeers(forwarder))
+
+			var wg sync.WaitGroup
+			errs := make([]error, 2)
+			for i, ch := range []swarm.Chunk{tc.first, tc.second} {
+				wg.Go(func() {
+					_, errs[i] = psOrigin.PushChunkToClosest(context.Background(), ch)
+				})
+			}
+
+			// the gate opens by itself once both copies reach the storer; when
+			// one is refused, open it after the refusal has been counted.
+			err := spinlock.Wait(5*time.Second, func() bool {
+				return arrivals.Load() >= tc.wantDeliveries && psForwarder.InflightRejectedCount() >= tc.wantRejected
+			})
+			release()
+			wg.Wait()
+			if err != nil {
+				t.Fatalf("timed out: %d deliveries, %v rejections", arrivals.Load(), psForwarder.InflightRejectedCount())
+			}
+
+			if got := psForwarder.InflightRejectedCount(); got != tc.wantRejected {
+				t.Fatalf("rejections: got %v, want %v", got, tc.wantRejected)
+			}
+			if got := arrivals.Load(); got != tc.wantDeliveries {
+				t.Fatalf("deliveries to the storer: got %d, want %d", got, tc.wantDeliveries)
+			}
+			if tc.wantRejected == 0 {
+				for i, err := range errs {
+					if err != nil {
+						t.Fatalf("push %d: %v", i, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// gateProtocol holds every incoming stream of spec until n streams have
+// arrived or release is called, so that the pushes upstream stay in flight
+// together. It returns the number of streams that arrived.
+func gateProtocol(spec p2p.ProtocolSpec, n int32) (*atomic.Int32, func(), p2p.ProtocolSpec) {
+	var (
+		arrivals atomic.Int32
+		once     sync.Once
+		open     = make(chan struct{})
+		release  = func() { once.Do(func() { close(open) }) }
+		streams  = make([]p2p.StreamSpec, len(spec.StreamSpecs))
+	)
+	for i, s := range spec.StreamSpecs {
+		handler := s.Handler
+		s.Handler = func(ctx context.Context, p p2p.Peer, stream p2p.Stream) error {
+			if arrivals.Add(1) == n {
+				release()
+			}
+			<-open
+			return handler(ctx, p, stream)
+		}
+		streams[i] = s
+	}
+	spec.StreamSpecs = streams
+	return &arrivals, release, spec
 }

@@ -40,6 +40,17 @@ func (ps *PushSync) FwdOutCount() float64 {
 	return counterValue(ps.metrics.FwdOut)
 }
 
+func (ps *PushSync) InflightRejectedCount() float64 {
+	return counterValue(ps.metrics.InflightRejected)
+}
+
+// InflightLen returns the number of keys held in the inflight map.
+func (ps *PushSync) InflightLen() int {
+	ps.inflightChunks.mu.Lock()
+	defer ps.inflightChunks.mu.Unlock()
+	return len(ps.inflightChunks.cur)
+}
+
 func counterValue(c prometheus.Counter) float64 {
 	var m dto.Metric
 	if err := c.Write(&m); err != nil {
