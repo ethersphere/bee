@@ -104,6 +104,9 @@ type Bee struct {
 	// Stamping is the node's stamping state for embedding programs that
 	// stamp chunks themselves. It is set once NewBee returns.
 	Stamping *Stamping
+	// Uploads is the node's upload store and tags, for embedding programs
+	// that serve deferred and pinned uploads. It is set once NewBee returns.
+	Uploads Uploads
 
 	logger                   log.Logger
 	p2pService               io.Closer
@@ -967,6 +970,7 @@ func NewBee(
 		networkID: networkID,
 		radius:    localStore.StorageRadius,
 	})
+	b.Uploads = localStore
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {

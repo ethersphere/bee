@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
+	testingc "github.com/ethersphere/bee/v2/pkg/storage/testing"
+	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
@@ -245,4 +248,70 @@ func TestWithOpenStampingError(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, "failed to build bee node") || !strings.Contains(got, openErr.Error()) {
 		t.Fatalf("log %q: want the opener's error", got)
 	}
+}
+
+// TestNodeUploads checks that node.Bee.Uploads is the node's own upload
+// store: a chunk put in a session under a new tag is counted in that tag
+// (pushing it is the pusher's job, later), an unknown tag is not found, and
+// the chunk is in the store the node's RPC service reads from.
+func TestNodeUploads(t *testing.T) {
+	stopErr := errors.New("stop")
+	ch := testingc.GenerateTestRandomChunk()
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(ctx context.Context, b *node.Bee, _ *viper.Viper) error {
+			checkErr = checkUploads(ctx, b, ch)
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+}
+
+func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
+	if b.Uploads == nil {
+		return errors.New("node.Uploads not set")
+	}
+	tag, err := b.Uploads.NewSession()
+	if err != nil {
+		return fmt.Errorf("new session: %w", err)
+	}
+	if _, err := b.Uploads.Session(tag.TagID + 1); !errors.Is(err, storage.ErrNotFound) {
+		return fmt.Errorf("unknown tag: got %w, want storage.ErrNotFound", err)
+	}
+	session, err := b.Uploads.Upload(ctx, false, tag.TagID)
+	if err != nil {
+		return fmt.Errorf("upload: %w", err)
+	}
+	if err := session.Put(ctx, ch); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+	if err := session.Done(ch.Address()); err != nil {
+		return fmt.Errorf("done: %w", err)
+	}
+	got, err := b.Uploads.Session(tag.TagID)
+	if err != nil {
+		return fmt.Errorf("session: %w", err)
+	}
+	if got.Split != 1 || !got.Address.Equal(ch.Address()) {
+		return fmt.Errorf("tag split %d, root %s: want one chunk split, root %s", got.Split, got.Address, ch.Address())
+	}
+	read, err := b.RPCService.RetrieveChunk(ctx, ch.Address(), true)
+	if err != nil {
+		return fmt.Errorf("read back through the rpc service: %w", err)
+	}
+	if !bytes.Equal(read.Data(), ch.Data()) {
+		return errors.New("read back other data")
+	}
+	return nil
 }
