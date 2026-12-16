@@ -1693,8 +1693,22 @@ func newDispatchNode(t *testing.T, addr swarm.Address, radius uint8, stampErr er
 func (n *dispatchNode) deliver(t *testing.T, addr swarm.Address, ch swarm.Chunk) *pb.Receipt {
 	t.Helper()
 
-	sender := swarm.MustParseHexAddress("ffff000000000000000000000000000000000000000000000000000000000000")
-	recorder := streamtest.New(streamtest.WithProtocols(n.ps.Protocol()), streamtest.WithBaseAddr(sender))
+	// the sender is the bitwise complement of the chunk address, the farthest
+	// possible address from the chunk, so the receiving node never sees the
+	// delivery as forwarded away from the chunk
+	sender := ch.Address().Clone().Bytes()
+	for i := range sender {
+		sender[i] = ^sender[i]
+	}
+	return n.deliverFrom(t, addr, ch, streamtest.WithBaseAddr(swarm.NewAddress(sender)))
+}
+
+// deliverFrom delivers the chunk to the node at addr from the peer that the
+// recorder options describe, and returns the receipt.
+func (n *dispatchNode) deliverFrom(t *testing.T, addr swarm.Address, ch swarm.Chunk, opts ...streamtest.Option) *pb.Receipt {
+	t.Helper()
+
+	recorder := streamtest.New(append([]streamtest.Option{streamtest.WithProtocols(n.ps.Protocol())}, opts...)...)
 
 	stream, err := recorder.NewStream(context.Background(), addr, nil, pushsync.ProtocolName, pushsync.ProtocolVersion, pushsync.StreamName)
 	if err != nil {
@@ -1885,6 +1899,68 @@ func TestHandlerDispatchAfterStamp(t *testing.T) {
 			} else {
 				wantDispatches(t, storer.gsocs, wantStorer)
 			}
+		})
+	}
+}
+
+// TestHandlerRejectsForwardAway checks that a node out of the chunk's AOR
+// rejects a delivery from a full node that is closer to the chunk than itself,
+// as the peer forwarded the chunk away from it, and that it still forwards
+// such a delivery from a light node.
+func TestHandlerRejectsForwardAway(t *testing.T) {
+	t.Parallel()
+
+	var (
+		storerAddr    = swarm.MustParseHexAddress("8000000000000000000000000000000000000000000000000000000000000000")
+		forwarderAddr = swarm.MustParseHexAddress("4000000000000000000000000000000000000000000000000000000000000000")
+		// closer to the chunk 0x7000… than the forwarder
+		senderAddr = swarm.MustParseHexAddress("7100000000000000000000000000000000000000000000000000000000000000")
+	)
+
+	for _, tc := range []struct {
+		name    string
+		light   bool
+		wantErr string
+		wantFwd float64
+	}{
+		{name: "full node", wantErr: pushsync.ErrFwdOut.Error(), wantFwd: 1},
+		{name: "light node", light: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			storer := newDispatchNode(t, storerAddr, 0, nil, nil)
+			recorder := streamtest.New(streamtest.WithProtocols(storer.ps.Protocol()), streamtest.WithBaseAddr(forwarderAddr))
+			forwarder := newDispatchNode(t, forwarderAddr, swarm.MaxPO, nil, recorder, mock.WithClosestPeer(storerAddr))
+
+			opts := []streamtest.Option{streamtest.WithBaseAddr(senderAddr)}
+			if tc.light {
+				opts = append(opts, streamtest.WithLightNode())
+			}
+			ch := testingc.FixtureChunk("7000")
+			receipt := forwarder.deliverFrom(t, forwarderAddr, ch, opts...)
+
+			if receipt.Err != tc.wantErr {
+				t.Fatalf("got receipt error %q, want %q", receipt.Err, tc.wantErr)
+			}
+			if got := forwarder.ps.FwdOutCount(); got != tc.wantFwd {
+				t.Fatalf("got %v forward out count, want %v", got, tc.wantFwd)
+			}
+
+			_, err := recorder.Records(storerAddr, pushsync.ProtocolName, pushsync.ProtocolVersion, pushsync.StreamName)
+			if tc.wantErr != "" {
+				if !errors.Is(err, streamtest.ErrRecordsNotFound) {
+					t.Fatalf("got %v, want the chunk not forwarded", err)
+				}
+				if len(storer.storer.chunksPut) != 0 {
+					t.Fatal("chunk stored")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantDispatches(t, storer.unwraps, 1)
 		})
 	}
 }
