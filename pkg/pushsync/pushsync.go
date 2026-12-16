@@ -328,8 +328,8 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 	// which breaks forwarding loops. A node with no peer closer to the chunk
 	// will store it and never forward, so it cannot be in a loop and takes no
 	// key: a copy arriving by another route is stored as usual. ClosestPeer
-	// without filters or skipped peers is the widest search pushToClosest can
-	// make, so ErrWantSelf here means pushToClosest finds no peer either.
+	// without filters or skipped peers is the widest search forward can make,
+	// so ErrWantSelf here means forward finds no peer either.
 	//
 	// The key is the identity address and the raw stamp, which are forwarded
 	// unchanged, so a looping copy matches, while different SOC payloads or
@@ -351,7 +351,7 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 		defer ps.inflightChunks.del(inflightKey)
 	}
 
-	switch receipt, err := ps.pushToClosest(ctx, chunk, false, inflightKey); {
+	switch receipt, err := ps.forward(ctx, chunk, inflightKey); {
 	case errors.Is(err, topology.ErrWantSelf):
 		// Out-of-AOR chunks are unreachable via retrieval even when not
 		// evicted; let the origin try the next peer instead.
@@ -390,7 +390,7 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 // the validity of the receipt.
 func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Receipt, error) {
 	ps.metrics.TotalOutgoing.Inc()
-	r, err := ps.pushToClosest(ctx, ch, true, "")
+	r, err := ps.pushAsOrigin(ctx, ch)
 	if errors.Is(err, ErrShallowReceipt) {
 		return &Receipt{
 			Address:   swarm.NewAddress(r.Address),
@@ -409,243 +409,359 @@ func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Re
 	}, nil
 }
 
-// pushToClosest attempts to push the chunk into the network. A non-empty
-// inflightKey must already be held by the caller; every forward spawned here
-// holds it too, so the key outlives the caller while forwards are running.
-func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bool, inflightKey string) (*pb.Receipt, error) {
+// pushAsOrigin pushes a chunk of this node into the network and returns a
+// receipt from a storer within the neighborhood of the chunk. It spends a
+// budget of maxPushErrors failed pushes, picks its first hops with the
+// first-hop memory, and starts another push every preemptiveInterval while one
+// is slow. An origin does not store the chunk first, so that it always reaches
+// the network; it returns topology.ErrWantSelf, which tells the caller to store
+// the chunk, only when no peer is left and the chunk is within its own AOR.
+func (ps *PushSync) pushAsOrigin(ctx context.Context, ch swarm.Chunk) (*pb.Receipt, error) {
 	if !ps.stabilizer.IsStabilized() {
 		return nil, ErrWarmup
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ps.metrics.TotalRequests.Inc()
+
+	run, err := ps.newPushRun(ctx, ch, true, "", maxPushErrors)
+	if err != nil {
+		return nil, err
+	}
+	defer run.close()
+
+	op := ps.newOriginPush(ch.Address())
+
+	ticker := time.NewTicker(preemptiveInterval)
+	defer ticker.Stop()
+
+	var (
+		shallowReceipt   *pb.Receipt
+		shallowReceiptPO uint8
+	)
+
+	// An origin whose budget is spent still waits for the pushes in flight:
+	// they run on their own timeout and are paid for when their receipt
+	// arrives, so dropping their result would waste a valid receipt.
+	for run.budget > 0 || run.inflight > 0 {
+		select {
+		case <-run.ctx.Done():
+			return nil, ErrNoPush
+		case <-ticker.C:
+			if run.budget > 0 {
+				run.retry()
+			}
+		case <-run.retryC:
+			if run.budget <= 0 {
+				continue
+			}
+
+			// The radius can change between two attempts of one push.
+			rad, err := ps.radius()
+			if err != nil {
+				return nil, fmt.Errorf("pushsync: storage radius: %w", err)
+			}
+
+			skipped := run.skipped()
+			peer, err := op.next(rad, skipped)
+
+			if waited, err := run.awaitOverdraft(err); err != nil {
+				return nil, err
+			} else if waited {
+				continue
+			}
+
+			if errors.Is(err, topology.ErrNotFound) {
+				if run.inflight > 0 {
+					continue // wait for the result of the push in flight
+				}
+				// prefer a shallow peer over self-store when one exists
+				if shallowReceipt != nil {
+					return shallowReceipt, ErrShallowReceipt
+				}
+				if ps.fullNode {
+					// An origin stores the chunk itself only within its AOR;
+					// outside of it the chunk would be as good as lost.
+					if swarm.Proximity(ps.address.Bytes(), ch.Address().Bytes()) >= rad {
+						return nil, topology.ErrWantSelf
+					}
+					// Peers were tried and none of them took the chunk,
+					// or they are all skipped for now: retrying right away
+					// cannot succeed, unlike the case of a node that has
+					// no peers at all.
+					if len(skipped) > 0 {
+						ps.metrics.OriginNoPeersLeft.Inc()
+						return nil, ErrOutOfDepthStoring
+					}
+				}
+				ps.logger.Debug("no peers left", "chunk_address", ch.Address(), "error", err)
+				return nil, err
+			}
+
+			if err != nil {
+				if run.inflight == 0 {
+					return nil, err
+				}
+				ps.logger.Debug("next peer", "chunk_address", ch.Address(), "error", err)
+				continue // wait for the result of the push in flight
+			}
+
+			run.send(peer, rad)
+
+		case result := <-run.results:
+			run.received(result)
+
+			// The receipt is checked and recorded at the same radius.
+			rad, err := ps.radius()
+			if err != nil {
+				return nil, fmt.Errorf("pushsync: storage radius: %w", err)
+			}
+
+			if result.err == nil {
+				// Cache the best (highest-PO) shallow receipt and exhaust the
+				// budget; surface ErrShallowReceipt only when nothing better lands.
+				po, err := ps.checkReceipt(result.receipt, result.peer, rad)
+				if err == nil {
+					op.record(rad, result.peer, nil)
+					return result.receipt, nil
+				}
+				if errors.Is(err, ErrShallowReceipt) && (shallowReceipt == nil || po > shallowReceiptPO) {
+					shallowReceipt = result.receipt
+					shallowReceiptPO = po
+				}
+				result.err = err
+			}
+
+			// A shallow receipt starts a pause of the first hop. An error
+			// does too, or only removes its valid record.
+			op.record(rad, result.peer, result.err)
+			run.failed(result)
+		}
+	}
+
+	if shallowReceipt != nil {
+		return shallowReceipt, ErrShallowReceipt
+	}
+	return nil, ErrNoPush
+}
+
+// forward pushes a chunk received from a peer to a peer closer to the chunk
+// and returns the receipt it gets back unchecked; the origin checks it. A
+// forwarder makes one attempt, plus maxMultiplexForwards parallel ones once it
+// reaches into the neighborhood of the chunk; retries are left to the origin.
+// It returns topology.ErrWantSelf when no peer is closer than this full node,
+// and the caller decides whether to store the chunk.
+//
+// A non-empty inflightKey must already be held by the caller; every push
+// spawned here holds it too, so the key outlives the caller while pushes are
+// running.
+func (ps *PushSync) forward(ctx context.Context, ch swarm.Chunk, inflightKey string) (*pb.Receipt, error) {
+	if !ps.stabilizer.IsStabilized() {
+		return nil, ErrWarmup
+	}
 
 	ps.metrics.TotalRequests.Inc()
 
-	var (
-		sentErrorsLeft       = 1
-		preemptiveTicker     <-chan time.Time
-		inflight             int
-		parallelForwards     = maxMultiplexForwards
-		shallowReceiptResult *pb.Receipt
-		shallowReceiptPO     uint8
-		op                   *originPush // first hops of an origin
-	)
+	run, err := ps.newPushRun(ctx, ch, false, inflightKey, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer run.close()
 
-	if origin {
-		op = ps.newOriginPush(ch.Address())
-		ticker := time.NewTicker(preemptiveInterval)
-		defer ticker.Stop()
-		preemptiveTicker = ticker.C
-		sentErrorsLeft = maxPushErrors
+	for run.budget > 0 {
+		select {
+		case <-run.ctx.Done():
+			return nil, ErrNoPush
+		case <-run.retryC:
+			rad, err := ps.radius()
+			if err != nil {
+				return nil, fmt.Errorf("pushsync: storage radius: %w", err)
+			}
+
+			peer, err := ps.closestPeer(ch.Address(), false, run.skipped())
+
+			if waited, err := run.awaitOverdraft(err); err != nil {
+				return nil, err
+			} else if waited {
+				continue
+			}
+
+			if errors.Is(err, topology.ErrNotFound) {
+				if run.inflight > 0 {
+					continue // wait for the result of the push in flight
+				}
+				if ps.fullNode {
+					return nil, topology.ErrWantSelf
+				}
+				ps.logger.Debug("no peers left", "chunk_address", ch.Address(), "error", err)
+				return nil, err
+			}
+
+			if err != nil {
+				if run.inflight == 0 {
+					return nil, err
+				}
+				ps.logger.Debug("next peer", "chunk_address", ch.Address(), "error", err)
+				continue // wait for the result of the push in flight
+			}
+
+			run.send(peer, rad)
+
+		case result := <-run.results:
+			run.received(result)
+			if result.err == nil {
+				return result.receipt, nil
+			}
+			run.failed(result)
+		}
 	}
 
+	return nil, ErrNoPush
+}
+
+// pushRun is the state of one push that the origin and forwarder loops share:
+// the peers tried, the attempt budget and the pushes in flight.
+type pushRun struct {
+	ps          *PushSync
+	ctx         context.Context
+	cancel      context.CancelFunc
+	ch          swarm.Chunk
+	idAddress   swarm.Address
+	origin      bool
+	inflightKey string // held by every push in flight, if not empty
+	skip        *skippeers.List
+	retryC      chan struct{} // a signal to start another push
+	results     chan receiptResult
+	budget      int // pushes that may still fail; multiplexing adds to it
+	inflight    int // pushes started and not yet returned
+	multiplex   int // parallel pushes left to start within the neighborhood
+}
+
+func (ps *PushSync) newPushRun(ctx context.Context, ch swarm.Chunk, origin bool, inflightKey string, budget int) (*pushRun, error) {
 	idAddress, err := storage.IdentityAddress(ch)
 	if err != nil {
 		return nil, err
 	}
 
-	resultChan := make(chan receiptResult)
+	ctx, cancel := context.WithCancel(ctx)
+	run := &pushRun{
+		ps:          ps,
+		ctx:         ctx,
+		cancel:      cancel,
+		ch:          ch,
+		idAddress:   idAddress,
+		origin:      origin,
+		inflightKey: inflightKey,
+		skip:        skippeers.NewList(0),
+		retryC:      make(chan struct{}, max(1, maxMultiplexForwards)),
+		results:     make(chan receiptResult),
+		budget:      budget,
+		multiplex:   maxMultiplexForwards,
+	}
+	run.retry()
+	return run, nil
+}
 
-	retryC := make(chan struct{}, max(1, parallelForwards))
+func (r *pushRun) close() {
+	r.cancel()
+	r.skip.Close()
+}
 
-	retry := func() {
-		select {
-		case retryC <- struct{}{}:
-		case <-ctx.Done():
-		default:
+// retry signals the loop to start another push, unless a signal is pending.
+func (r *pushRun) retry() {
+	select {
+	case r.retryC <- struct{}{}:
+	case <-r.ctx.Done():
+	default:
+	}
+}
+
+// skipped returns the peers not to push to: those tried by this push and
+// those that recently failed for the chunk.
+func (r *pushRun) skipped() []swarm.Address {
+	return append(r.skip.ChunkPeers(r.idAddress), r.ps.errSkip.ChunkPeers(r.idAddress)...)
+}
+
+// awaitOverdraft waits for the overdraft of skipped peers to refresh when no
+// peer was found, and signals a retry. ErrWantSelf on a forwarder can mean that
+// closer peers exist but are overdraft-skipped, so it waits before falling back
+// to self too. It reports whether it waited, or the error of the context.
+func (r *pushRun) awaitOverdraft(err error) (bool, error) {
+	if !errors.Is(err, topology.ErrNotFound) && !errors.Is(err, topology.ErrWantSelf) {
+		return false, nil
+	}
+	if r.skip.PruneExpiresAfter(r.idAddress, overDraftRefresh) == 0 {
+		return false, nil
+	}
+
+	r.ps.metrics.OverdraftRefresh.Inc()
+	if r.ps.overDraftRefreshLimiter.Allow() {
+		r.ps.logger.Debug("sleeping to refresh overdraft balance")
+	}
+
+	select {
+	case <-time.After(overDraftRefresh):
+		r.retry()
+		return true, nil
+	case <-r.ctx.Done():
+		return false, r.ctx.Err()
+	}
+}
+
+// send starts a push to the peer. Once the peer is within the neighborhood of
+// the chunk, the run also starts the multiplexed pushes to other peers there.
+// A peer whose credit cannot be reserved is skipped until its overdraft
+// refreshes.
+func (r *pushRun) send(peer swarm.Address, rad uint8) {
+	ps := r.ps
+
+	if swarm.Proximity(peer.Bytes(), r.ch.Address().Bytes()) >= rad {
+		for ; r.multiplex > 0; r.multiplex-- {
+			r.retry()
+			r.budget++
 		}
 	}
 
-	retry()
+	action, err := ps.prepareCredit(r.ctx, peer, r.ch, r.origin)
+	if err != nil {
+		r.retry()
+		r.skip.Add(r.idAddress, peer, overDraftRefresh)
+		return
+	}
+	r.skip.Forever(r.idAddress, peer)
 
-	// rad is read before each attempt and, for an origin, at each result.
-	var rad uint8
+	ps.metrics.TotalSendAttempts.Inc()
+	r.inflight++
 
-	skip := skippeers.NewList(0)
-	defer skip.Close()
+	key := r.inflightKey
+	if key != "" {
+		ps.inflightChunks.inc(key)
+	}
 
-	// An origin whose budget is spent still waits for the pushes in flight:
-	// they run on their own timeout and are paid for when their receipt
-	// arrives, so dropping their result would waste a valid receipt.
-	for sentErrorsLeft > 0 || (origin && inflight > 0) {
-		select {
-		case <-ctx.Done():
-			return nil, ErrNoPush
-		case <-preemptiveTicker:
-			if sentErrorsLeft > 0 {
-				retry()
-			}
-		case <-retryC:
-			if sentErrorsLeft <= 0 {
-				continue
-			}
-
-			// The radius can change between two attempts of one push.
-			if rad, err = ps.radius(); err != nil {
-				return nil, fmt.Errorf("pushsync: storage radius: %w", err)
-			}
-
-			// Origin peers should not store the chunk initially so that the chunk is always forwarded into the network.
-			// If no peer can be found from an origin peer, the origin peer may store the chunk.
-			// Non-origin peers store the chunk if the chunk is within depth.
-			// For non-origin peers, if the chunk is not within depth, they may store the chunk if they are the closest peer to the chunk.
-			fullSkip := append(skip.ChunkPeers(idAddress), ps.errSkip.ChunkPeers(idAddress)...)
-
-			var (
-				peer swarm.Address
-				err  error
-			)
-			if origin {
-				peer, err = op.next(rad, fullSkip)
-			} else {
-				peer, err = ps.closestPeer(ch.Address(), origin, fullSkip)
-			}
-
-			// ErrWantSelf on a forwarder can mean closer peers exist but are
-			// overdraft-skipped; wait for refresh before falling back to self.
-			if errors.Is(err, topology.ErrNotFound) || errors.Is(err, topology.ErrWantSelf) {
-				if skip.PruneExpiresAfter(idAddress, overDraftRefresh) > 0 {
-					ps.metrics.OverdraftRefresh.Inc()
-					if ps.overDraftRefreshLimiter.Allow() {
-						ps.logger.Debug("sleeping to refresh overdraft balance")
-					}
-
-					select {
-					case <-time.After(overDraftRefresh):
-						retry()
-						continue
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}
-			}
-
-			if errors.Is(err, topology.ErrNotFound) {
-				if inflight == 0 {
-					if ps.fullNode {
-						// prefer a shallow peer over self-store when one exists
-						if shallowReceiptResult != nil {
-							return shallowReceiptResult, ErrShallowReceipt
-						}
-						// An origin stores the chunk itself only within its AOR;
-						// outside of it the chunk would be as good as lost.
-						if !origin || swarm.Proximity(ps.address.Bytes(), ch.Address().Bytes()) >= rad {
-							return nil, topology.ErrWantSelf
-						}
-						// Peers were tried and none of them took the chunk,
-						// or they are all skipped for now: retrying right away
-						// cannot succeed, unlike the case of a node that has
-						// no peers at all.
-						if len(fullSkip) > 0 {
-							ps.metrics.OriginNoPeersLeft.Inc()
-							return nil, ErrOutOfDepthStoring
-						}
-					}
-					if shallowReceiptResult != nil {
-						return shallowReceiptResult, ErrShallowReceipt
-					}
-					ps.logger.Debug("no peers left", "chunk_address", ch.Address(), "error", err)
-					return nil, err
-				}
-				continue // there is still an inflight request, wait for it's result
-			}
-
-			if err != nil {
-				if inflight == 0 {
-					return nil, err
-				}
-				// inflight request in progress, wait for it's result
-				ps.logger.Debug("next peer", "chunk_address", ch.Address(), "error", err)
-				continue
-			}
-
-			// since we can reach into the neighborhood of the chunk
-			// act as the multiplexer and push the chunk in parallel to multiple peers
-			if swarm.Proximity(peer.Bytes(), ch.Address().Bytes()) >= rad {
-				for ; parallelForwards > 0; parallelForwards-- {
-					retry()
-					sentErrorsLeft++
-				}
-			}
-
-			action, err := ps.prepareCredit(ctx, peer, ch, origin)
-			if err != nil {
-				retry()
-				skip.Add(idAddress, peer, overDraftRefresh)
-				continue
-			}
-			skip.Forever(idAddress, peer)
-
-			ps.metrics.TotalSendAttempts.Inc()
-			inflight++
-
-			if inflightKey != "" {
-				ps.inflightChunks.inc(inflightKey)
-			}
-
-			safe.Go(ps.logger, "pushsync-push", func() {
-				if inflightKey != "" {
-					defer ps.inflightChunks.del(inflightKey)
-				}
-				ps.push(ctx, resultChan, peer, ch, action)
-			})
-
-		case result := <-resultChan:
-			inflight--
-
-			ps.measurePushPeer(result.pushTime, result.err)
-
-			// The receipt is checked and recorded at the same radius.
-			if origin {
-				if rad, err = ps.radius(); err != nil {
-					return nil, fmt.Errorf("pushsync: storage radius: %w", err)
-				}
-			}
-
-			if result.err == nil {
-
-				if !origin { // forwarder nodes do not need to check the receipt
-					return result.receipt, nil
-				}
-
-				// Cache the best (highest-PO) shallow receipt and exhaust the
-				// budget; surface ErrShallowReceipt only when nothing better lands.
-				switch po, err := ps.checkReceipt(result.receipt, result.peer, rad); {
-				case err == nil:
-					op.record(rad, result.peer, nil)
-					return result.receipt, nil
-				case errors.Is(err, ErrShallowReceipt):
-					if shallowReceiptResult == nil || po > shallowReceiptPO {
-						shallowReceiptResult = result.receipt
-						shallowReceiptPO = po
-					}
-					fallthrough
-				default:
-					result.err = err
-				}
-			}
-
-			// A shallow receipt starts a pause of the first hop. An error
-			// does too, or only removes its valid record.
-			if origin {
-				op.record(rad, result.peer, result.err)
-			}
-
-			ps.metrics.TotalFailedSendAttempts.Inc()
-			ps.logger.Debug("could not push to peer", "chunk_address", ch.Address(), "id_address", idAddress, "peer_address", result.peer, "error", result.err)
-
-			sentErrorsLeft--
-			ps.errSkip.Add(idAddress, result.peer, skiplistDur)
-
-			retry()
+	ctx, results, ch := r.ctx, r.results, r.ch
+	safe.Go(ps.logger, "pushsync-push", func() {
+		if key != "" {
+			defer ps.inflightChunks.del(key)
 		}
-	}
+		ps.push(ctx, results, peer, ch, action)
+	})
+}
 
-	if shallowReceiptResult != nil {
-		return shallowReceiptResult, ErrShallowReceipt
-	}
-	return nil, ErrNoPush
+// received accounts for a push that returned.
+func (r *pushRun) received(result receiptResult) {
+	r.inflight--
+	r.ps.measurePushPeer(result.pushTime, result.err)
+}
+
+// failed spends the budget on a push that did not bring a valid receipt,
+// skips its peer for the chunk and signals a retry.
+func (r *pushRun) failed(result receiptResult) {
+	r.ps.metrics.TotalFailedSendAttempts.Inc()
+	r.ps.logger.Debug("could not push to peer", "chunk_address", r.ch.Address(), "id_address", r.idAddress, "peer_address", result.peer, "error", result.err)
+
+	r.budget--
+	r.ps.errSkip.Add(r.idAddress, result.peer, skiplistDur)
+
+	r.retry()
 }
 
 func (ps *PushSync) closestPeer(chunkAddress swarm.Address, origin bool, skipList []swarm.Address) (swarm.Address, error) {
