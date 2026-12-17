@@ -20,6 +20,7 @@ import (
 	chunktesting "github.com/ethersphere/bee/v2/pkg/storage/testing"
 	storer "github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
+	"github.com/ethersphere/bee/v2/pkg/topology"
 )
 
 type testRetrieval struct {
@@ -310,6 +311,12 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 					name:    "could not sync",
 					reply:   func(*pusher.Op) error { return pusher.ErrCouldNotSync },
 					wantErr: pusher.ErrCouldNotSync,
+				},
+				{
+					// No waiting for peers, unlike a DirectUpload session.
+					name:    "no peers",
+					reply:   func(*pusher.Op) error { return topology.ErrNotFound },
+					wantErr: topology.ErrNotFound,
 				},
 			}
 			for _, tc := range tests {

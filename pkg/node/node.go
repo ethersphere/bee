@@ -91,7 +91,6 @@ import (
 	"golang.org/x/crypto/sha3"
 	"golang.org/x/net/idna"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/semaphore"
 )
 
 // LoggerName is the tree path name of the logger for this package.
@@ -971,12 +970,32 @@ func NewBee(
 		return nil, fmt.Errorf("localstore: %w", err)
 	}
 	b.localstoreCloser = localStore
-	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, rpcSelf{
+
+	// The postage sync status, for bee's API, the RPC service and programs
+	// that use b.Stamping.
+	var (
+		syncErr    atomic.Value
+		syncStatus atomic.Value
+
+		syncStatusFn = func() (isDone bool, err error) {
+			iErr := syncErr.Load()
+			if iErr != nil {
+				err = iErr.(error)
+			}
+			isDone = syncStatus.Load() != nil
+			return isDone, err
+		}
+	)
+	self := rpcSelf{
 		signer:    signer,
 		nonce:     nonce,
 		networkID: networkID,
 		radius:    localStore.StorageRadius,
-	})
+	}
+	if err := self.check(swarmAddress); err != nil {
+		return nil, err
+	}
+	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, self, syncStatusFn)
 	b.Uploads = localStore
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
@@ -993,19 +1012,6 @@ func NewBee(
 	b.accesscontrolCloser = accesscontrol
 	b.AccessControl = &AccessControl{Controller: accesscontrol, Publisher: publicKey}
 
-	var (
-		syncErr    atomic.Value
-		syncStatus atomic.Value
-
-		syncStatusFn = func() (isDone bool, err error) {
-			iErr := syncErr.Load()
-			if iErr != nil {
-				err = iErr.(error)
-			}
-			isDone = syncStatus.Load() != nil
-			return isDone, err
-		}
-	)
 	b.Stamping = &Stamping{
 		Issuers:      post,
 		Stamps:       stamperStore,
@@ -1015,9 +1021,6 @@ func NewBee(
 		BlockTime:    o.BlockTime,
 		SyncStatus:   syncStatusFn,
 	}
-	// One batch write at a time, for bee's API and programs that use
-	// b.Stamping.Contract.
-	postageWrites := semaphore.NewWeighted(1)
 	if chainEnabled {
 		b.Stamping.Contract = &PostageContract{
 			Owner:          overlayEthAddress,
@@ -1028,9 +1031,9 @@ func NewBee(
 			GasLimit:       contractGasLimit,
 			MinFeePriority: minFeePriority,
 			MaxFeePriority: maxFeePriority,
-			Writes:         postageWrites,
 		}
 	}
+	postageWrites := sharePostageWrites(b.Stamping)
 
 	var batchSnapshot *batchservice.Snapshot
 	snapshotSource, skipReason := chooseSnapshotSource(o.PostageSnapshotFile, o.SkipPostageSnapshot, batchStoreExists, rebuildBatchStore, networkID, beeNodeMode)

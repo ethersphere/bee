@@ -53,7 +53,7 @@ func (db *DB) DirectUpload() PutterSession {
 						span.End()
 					}()
 
-					_, err = db.pushDirect(ctx, egCtx, logger, span, ch)
+					_, err = db.pushDirect(ctx, egCtx, logger, span, ch, true)
 					return err
 				}))
 				return nil
@@ -84,6 +84,10 @@ type DirectUploadResult struct {
 // chunk is already being pushed as done. DirectUploadChunk reports a result
 // of its own push instead: it waits and submits the chunk again until the
 // pusher takes it.
+//
+// Unlike a DirectUpload session, it does not wait for peers: when the node
+// has none to push to, it returns topology.ErrNotFound, so the caller decides
+// whether and when to try again.
 func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUploadResult, error) {
 	select {
 	case db.directUploadLimiter <- struct{}{}:
@@ -98,7 +102,7 @@ func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUplo
 	defer span.End()
 	span.SetAttributes(attribute.String("swarm.chunk.address", ch.Address().String()))
 	for {
-		op, err := db.pushDirect(ctx, context.Background(), logger, span, ch)
+		op, err := db.pushDirect(ctx, context.Background(), logger, span, ch, false)
 		if err != nil {
 			tracing.RecordError(span, err)
 			return DirectUploadResult{}, err
@@ -119,10 +123,11 @@ func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUplo
 }
 
 // pushDirect hands ch to the pusher and waits for the result. It submits the
-// chunk again after a shallow receipt, and after a delay while no peer is
-// available. It returns the last operation, which carries the push result.
-// Both ctx and stop end the wait.
-func (db *DB) pushDirect(ctx, stop context.Context, logger log.Logger, span trace.Span, ch swarm.Chunk) (*pusher.Op, error) {
+// chunk again after a shallow receipt and, with waitForPeers, after a delay
+// while no peer is available; without it, no peer is topology.ErrNotFound.
+// It returns the last operation, which carries the push result. Both ctx and
+// stop end the wait.
+func (db *DB) pushDirect(ctx, stop context.Context, logger log.Logger, span trace.Span, ch swarm.Chunk, waitForPeers bool) (*pusher.Op, error) {
 	for {
 		op := &pusher.Op{Chunk: ch, Err: make(chan error, 1), Direct: true, Span: span}
 		select {
@@ -144,6 +149,8 @@ func (db *DB) pushDirect(ctx, stop context.Context, logger log.Logger, span trac
 				switch {
 				case errors.Is(err, pushsync.ErrShallowReceipt):
 					logger.Debug("direct upload: shallow receipt received, retrying", "chunk", ch.Address())
+				case errors.Is(err, topology.ErrNotFound) && !waitForPeers:
+					return nil, err
 				case errors.Is(err, topology.ErrNotFound):
 					logger.Debug("direct upload: no peers available, retrying", "chunk", ch.Address())
 					// wait for peers instead of resubmitting in a tight loop

@@ -94,6 +94,17 @@ type StampingParams struct {
 	ChainID int64
 }
 
+// sharePostageWrites returns the lock that allows one batch write at a time
+// for bee's API, and gives the same lock to st.Contract, if any, so that the
+// API and programs that use st.Contract take turns.
+func sharePostageWrites(st *Stamping) *semaphore.Weighted {
+	writes := semaphore.NewWeighted(1)
+	if st.Contract != nil {
+		st.Contract.Writes = writes
+	}
+	return writes
+}
+
 // OpenStampingFunc opens the node's stamping state: the stamper store, and
 // the stamp issuers on top of it. It runs once, while the node starts. The
 // node uses both for its own upload paths, hands them out as Bee.Stamping,

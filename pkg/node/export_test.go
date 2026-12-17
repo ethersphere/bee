@@ -36,6 +36,8 @@ type RPCTestDeps struct {
 	Nonce     []byte
 	NetworkID uint64
 	Radius    uint8
+	// Synced is the postage sync status; nil means the sync is over.
+	Synced func() (bool, error)
 }
 
 type rpcPushFunc func(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
@@ -51,7 +53,7 @@ func NewTestRPCService(d RPCTestDeps) RPCService {
 		nonce:     d.Nonce,
 		networkID: d.NetworkID,
 		radius:    func() uint8 { return d.Radius },
-	})
+	}, d.Synced)
 }
 
 // NewTestBeeWithClosers builds a Bee with only the push-sync and retrieval
@@ -87,3 +89,11 @@ var (
 	ApplyAddressOverride = applyAddressOverride
 	FromBlock            = fromBlock
 )
+
+// CheckRPCSelf checks, as NewBee does, that receipts the node signs for
+// itself name overlay.
+func CheckRPCSelf(signer crypto.Signer, nonce []byte, networkID uint64, overlay swarm.Address) error {
+	return rpcSelf{signer: signer, nonce: nonce, networkID: networkID}.check(overlay)
+}
+
+var SharePostageWrites = sharePostageWrites

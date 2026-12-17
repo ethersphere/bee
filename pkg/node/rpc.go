@@ -41,6 +41,9 @@ type RPCService interface {
 	// payload for a SOC) and must be valid for addr. stamp is the serialized
 	// postage stamp, which must be valid for addr and a batch the node knows.
 	// It returns once a storer within its storage radius has taken the chunk.
+	// It does not wait for peers or for the postage sync: with no peer to
+	// push to, or a batch the node may not have synced yet, it fails with
+	// ChunkErrorUnavailable, and the caller may retry later.
 	Put(ctx context.Context, addr swarm.Address, data, stamp []byte) (*UploadReceipt, error)
 }
 
@@ -58,7 +61,8 @@ type UploadReceipt struct {
 	StorageRadius uint8
 }
 
-// ChunkErrorCode classifies a failed chunk operation, as in the SWIP.
+// ChunkErrorCode classifies a failed chunk operation, as in the SWIP. The
+// values are the SWIP's proto numbers.
 type ChunkErrorCode int
 
 const (
@@ -71,6 +75,9 @@ const (
 	// ChunkErrorInvalid means a bad address, data or stamp, or an unusable
 	// batch. The caller must not retry unchanged.
 	ChunkErrorInvalid
+	// ChunkErrorBusy means the node is over capacity. The caller may retry
+	// with back-off. The node does not answer it yet.
+	ChunkErrorBusy
 	// ChunkErrorInternal is anything else, timeouts included. The caller may
 	// retry.
 	ChunkErrorInternal
@@ -84,6 +91,8 @@ func (c ChunkErrorCode) String() string {
 		return "unavailable"
 	case ChunkErrorInvalid:
 		return "invalid"
+	case ChunkErrorBusy:
+		return "busy"
 	default:
 		return "internal"
 	}
@@ -112,6 +121,10 @@ var (
 	// ErrChunkNotPushed is the cause of an upload that the pusher ended
 	// without a receipt and without storing the chunk.
 	ErrChunkNotPushed = errors.New("rpc: chunk not pushed")
+	// ErrPostageNotSynced is the cause of an upload whose batch the node
+	// doesn't know, or thinks too new, while its postage sync is still
+	// running: the batch may be real and usable once the sync is over.
+	ErrPostageNotSynced = errors.New("rpc: postage not synced")
 )
 
 // rpcGetter returns the chunk getter to use, with or without caching.
@@ -143,6 +156,9 @@ type rpcService struct {
 	pusher   rpcPusher
 	batches  rpcBatches
 	self     rpcSelf
+	// synced reports whether the node's postage sync is over, as
+	// Stamping.SyncStatus; nil means it is.
+	synced func() (bool, error)
 
 	// pushes lets concurrent Puts of the same chunk with the same batch, as
 	// an upload with repeated content makes, share one push and its result.
@@ -153,8 +169,18 @@ type rpcService struct {
 
 var _ RPCService = (*rpcService)(nil)
 
-func newRPCService(download rpcGetter, pusher rpcPusher, batches rpcBatches, self rpcSelf) *rpcService {
-	return &rpcService{download: download, pusher: pusher, batches: batches, self: self}
+func newRPCService(download rpcGetter, pusher rpcPusher, batches rpcBatches, self rpcSelf, synced func() (bool, error)) *rpcService {
+	return &rpcService{download: download, pusher: pusher, batches: batches, self: self, synced: synced}
+}
+
+// syncing reports whether the node's postage sync is still running, or
+// failed, so its batch store may still miss batches.
+func (r *rpcService) syncing() bool {
+	if r.synced == nil {
+		return false
+	}
+	done, err := r.synced()
+	return !done || err != nil
 }
 
 func (r *rpcService) Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, error) {
@@ -172,6 +198,14 @@ func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampByt
 	invalid := func(err error) error {
 		return &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: err}
 	}
+	// A batch the node doesn't know or thinks too new may be real while the
+	// postage sync runs: the caller may retry once it is over.
+	unknownBatch := func(err error) error {
+		if r.syncing() {
+			return &ChunkError{Address: addr, Code: ChunkErrorUnavailable, Err: fmt.Errorf("%w: %w", ErrPostageNotSynced, err)}
+		}
+		return invalid(err)
+	}
 	if !addr.IsValidNonEmpty() {
 		return nil, invalid(ErrChunkInvalidAddress)
 	}
@@ -186,10 +220,13 @@ func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampByt
 	}
 	batch, err := r.batches.Get(stamp.BatchID())
 	if err != nil {
-		// An unknown batch, or a node without a chain backend, which knows no
-		// batches at all.
-		if errors.Is(err, storage.ErrNotFound) || errors.Is(err, postage.ErrChainDisabled) {
+		// A node without a chain backend knows no batches at all, and never
+		// syncs any.
+		if errors.Is(err, postage.ErrChainDisabled) {
 			return nil, invalid(fmt.Errorf("get batch: %w", err))
+		}
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, unknownBatch(fmt.Errorf("get batch: %w", err))
 		}
 		return nil, &ChunkError{Address: addr, Code: ChunkErrorInternal, Err: fmt.Errorf("get batch: %w", err)}
 	}
@@ -197,7 +234,7 @@ func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampByt
 	// to see, and not expired (the batch store evicts it soon).
 	cs := r.batches.GetChainState()
 	if !postage.BatchUsable(cs, batch.Start) {
-		return nil, invalid(fmt.Errorf("batch too new: %w", postage.ErrNotUsable))
+		return nil, unknownBatch(fmt.Errorf("batch too new: %w", postage.ErrNotUsable))
 	}
 	if cs.TotalAmount != nil && batch.Value.Cmp(cs.TotalAmount) <= 0 {
 		return nil, invalid(fmt.Errorf("batch expired: %w", postage.ErrNotUsable))
@@ -280,6 +317,24 @@ func (r *rpcService) receipt(rc *pushsync.Receipt) (*UploadReceipt, error) {
 		Nonce:         rc.Nonce,
 		StorageRadius: rc.StorageRadius,
 	}, nil
+}
+
+// check returns an error unless the node's signer, network ID and nonce
+// give overlay, the node's own overlay. A receipt the node signs for itself
+// would otherwise name another storer, and fail the caller's check.
+func (s rpcSelf) check(overlay swarm.Address) error {
+	pub, err := s.signer.PublicKey()
+	if err != nil {
+		return fmt.Errorf("rpc: signer public key: %w", err)
+	}
+	addr, err := crypto.NewOverlayAddress(*pub, s.networkID, s.nonce)
+	if err != nil {
+		return fmt.Errorf("rpc: receipt overlay: %w", err)
+	}
+	if !addr.Equal(overlay) {
+		return fmt.Errorf("rpc: receipts would name overlay %s, not the node's %s", addr, overlay)
+	}
+	return nil
 }
 
 // selfReceipt signs a receipt for a chunk the node stored itself, as a
