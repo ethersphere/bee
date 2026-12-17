@@ -31,10 +31,12 @@ type metrics struct {
 	ShallowReceipt          prometheus.Counter
 	OverdraftRefresh        prometheus.Counter
 	OutOfDepthStoring       prometheus.Counter
+	InflightRejected        prometheus.Counter
 	OriginNoPeersLeft       prometheus.Counter
 	FirstHop                *prometheus.CounterVec
 	FirstHopRecords         prometheus.GaugeFunc
 	FirstHopNeighborhoods   prometheus.GaugeFunc
+	FwdOut                  prometheus.Counter
 }
 
 // newMetrics takes the function that returns the number of neighborhoods and
@@ -167,6 +169,12 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 			Name:      "out_of_depth_storing",
 			Help:      "Total number of times a chunk was refused because it was outside the neighborhood (ErrWantSelf with proximity < radius).",
 		}),
+		InflightRejected: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: m.Namespace,
+			Subsystem: subsystem,
+			Name:      "inflight_rejected",
+			Help:      "Total number of deliveries refused because the same chunk and stamp was already being forwarded by this node: forwarding loops, and copies arriving by another route at the same time.",
+		}),
 		OriginNoPeersLeft: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: m.Namespace,
 			Subsystem: subsystem,
@@ -199,6 +207,12 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 		}, func() float64 {
 			neighborhoods, _ := firstHopSize()
 			return float64(neighborhoods)
+		}),
+		FwdOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: m.Namespace,
+			Subsystem: subsystem,
+			Name:      "chunk_forward_out",
+			Help:      "Total number of times a chunk was attempted to be forwarded out and away from a closer peer",
 		}),
 	}
 }
