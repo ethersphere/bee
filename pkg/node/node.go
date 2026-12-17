@@ -1047,12 +1047,7 @@ func NewBee(
 	}
 	if chainEnabled {
 		b.Stamping.Contract = &PostageContract{
-			Owner:          overlayEthAddress,
-			Address:        postageStampContractAddress,
-			ABI:            postageStampContractABI,
-			BZZToken:       bzzTokenAddress,
-			Transactions:   transactionService,
-			GasLimit:       contractGasLimit,
+			Client:         postageStampContractService,
 			MinFeePriority: minFeePriority,
 			MaxFeePriority: maxFeePriority,
 		}

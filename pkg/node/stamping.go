@@ -9,13 +9,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi"
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/postage/postagecontract"
 	"github.com/ethersphere/bee/v2/pkg/storage"
-	"github.com/ethersphere/bee/v2/pkg/transaction"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -47,33 +45,22 @@ type Stamping struct {
 	// SyncStatus reports whether the postage sync has reached the chain tip,
 	// and its error if it failed. Until then bee's postage routes answer 503.
 	SyncStatus func() (isDone bool, err error)
-	// Contract is what a program needs to buy and change the node's batches
-	// with its own postage contract client (postagecontract.New). It is nil
-	// when the node has no chain backend.
+	// Contract is the node's postage contract client, to buy and change the
+	// node's batches. It is nil when the node has no chain backend.
 	Contract *PostageContract
 }
 
-// PostageContract describes the postage stamp contract the node uses, and the
-// node's transaction service to send to it.
+// PostageContract is the node's postage contract client, for programs that
+// buy and change the node's batches.
 //
-// The transaction service signs with the node key and keeps the node's nonce
-// sequence. Bee sends its own transactions (chequebook, staking,
-// redistribution) through it too, so a program that buys batches with the
-// node key must use this service: a second one with the same key would hand
-// out the same nonces.
+// Client is the one bee's API uses. It sends with the node key through the
+// node's transaction service, which keeps the node's nonce sequence; bee
+// sends its own transactions (chequebook, staking, redistribution) through
+// that service too, so a program must not build a second client with the
+// node key: it would hand out the same nonces. A batch the client buys is
+// added to the node's stamp issuers.
 type PostageContract struct {
-	// Owner is the node's Ethereum address, which owns the batches it buys.
-	Owner common.Address
-	// Address and ABI are the postage stamp contract's.
-	Address common.Address
-	ABI     abi.ABI
-	// BZZToken is the token the batches are paid with.
-	BZZToken common.Address
-	// Transactions is the node's transaction service.
-	Transactions transaction.Service
-	// GasLimit is the fixed gas limit for contract transactions, or 0 to
-	// estimate it, as bee does.
-	GasLimit uint64
+	Client postagecontract.Interface
 	// MinFeePriority and MaxFeePriority bound the Fee-Priority header, as
 	// bee's API does.
 	MinFeePriority, MaxFeePriority int
