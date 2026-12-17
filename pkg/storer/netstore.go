@@ -26,6 +26,11 @@ import (
 // it submits the chunk to the pusher again.
 const directUploadRetryDelay = 5 * time.Second
 
+// inFlightRetryDelay is the time DirectUploadChunk waits before it submits a
+// chunk again that the pusher skipped because the same chunk was already
+// being pushed.
+const inFlightRetryDelay = 250 * time.Millisecond
+
 // DirectUpload is the implementation of the NetStore.DirectUpload method.
 func (db *DB) DirectUpload() PutterSession {
 	// egCtx will allow early exit of Put operations if we have
@@ -74,6 +79,11 @@ type DirectUploadResult struct {
 // DirectUploadChunk pushes one chunk to the network, like a DirectUpload
 // session, and returns the result of the push: the storer's receipt, or that
 // the node kept the chunk itself. It returns only when the push is over.
+//
+// A DirectUpload session counts a chunk the pusher skips because the same
+// chunk is already being pushed as done. DirectUploadChunk reports a result
+// of its own push instead: it waits and submits the chunk again until the
+// pusher takes it.
 func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUploadResult, error) {
 	select {
 	case db.directUploadLimiter <- struct{}{}:
@@ -85,16 +95,27 @@ func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUplo
 	defer func() { <-db.directUploadLimiter }()
 
 	span, logger, ctx := db.tracer.FollowSpanFromContext(ctx, "put-direct-upload", db.logger)
+	defer span.End()
 	span.SetAttributes(attribute.String("swarm.chunk.address", ch.Address().String()))
-	op, err := db.pushDirect(ctx, context.Background(), logger, span, ch)
-	if err != nil {
-		tracing.RecordError(span, err)
+	for {
+		op, err := db.pushDirect(ctx, context.Background(), logger, span, ch)
+		if err != nil {
+			tracing.RecordError(span, err)
+			return DirectUploadResult{}, err
+		}
+		if !op.InFlight {
+			return DirectUploadResult{Receipt: op.Receipt, Stored: op.Stored}, nil
+		}
+		logger.Debug("direct upload: chunk already being pushed, retrying", "chunk", ch.Address())
+		select {
+		case <-time.After(inFlightRetryDelay):
+		case <-ctx.Done():
+			tracing.RecordError(span, ctx.Err())
+			return DirectUploadResult{}, ctx.Err()
+		case <-db.quit:
+			return DirectUploadResult{}, ErrDBQuit
+		}
 	}
-	span.End()
-	if err != nil {
-		return DirectUploadResult{}, err
-	}
-	return DirectUploadResult{Receipt: op.Receipt, Stored: op.Stored}, nil
 }
 
 // pushDirect hands ch to the pusher and waits for the result. It submits the

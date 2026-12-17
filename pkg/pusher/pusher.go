@@ -44,6 +44,11 @@ type Op struct {
 	// receipt; Stored is true when this node kept the chunk itself.
 	Receipt *pushsync.Receipt
 	Stored  bool
+	// InFlight is true when the pusher skipped a direct Op because the same
+	// chunk with the same batch was already being pushed. The Op then gets a
+	// nil error with no Receipt and Stored false: the chunk was not pushed
+	// for it.
+	InFlight bool
 
 	identityAddress swarm.Address
 }
@@ -246,6 +251,7 @@ func (s *Service) chunksWorker(startupStabilizer stabilization.Subscriber) {
 			op.identityAddress = idAddress
 			if s.inflight.set(idAddress, op.Chunk.Stamp().BatchID()) {
 				if op.Direct {
+					op.InFlight = true
 					select {
 					case op.Err <- nil:
 					default:

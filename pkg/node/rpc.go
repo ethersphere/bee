@@ -20,6 +20,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
+	"resenje.org/singleflight"
 )
 
 // RPCService is the node's in-process service for programs that embed it,
@@ -142,6 +143,12 @@ type rpcService struct {
 	pusher   rpcPusher
 	batches  rpcBatches
 	self     rpcSelf
+
+	// pushes lets concurrent Puts of the same chunk with the same batch, as
+	// an upload with repeated content makes, share one push and its result.
+	// Their stamps may differ only in the timestamp: bee's stamper reuses a
+	// chunk's index and stamps it again with the time.
+	pushes singleflight.Group[string, storer.DirectUploadResult]
 }
 
 var _ RPCService = (*rpcService)(nil)
@@ -208,7 +215,10 @@ func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampByt
 		return nil, invalid(fmt.Errorf("stamp: %w", err))
 	}
 
-	res, err := r.pusher.DirectUploadChunk(ctx, ch.WithStamp(stamp))
+	key := string(addr.Bytes()) + string(stamp.BatchID())
+	res, _, err := r.pushes.Do(ctx, key, func(ctx context.Context) (storer.DirectUploadResult, error) {
+		return r.pusher.DirectUploadChunk(ctx, ch.WithStamp(stamp))
+	})
 	if err != nil {
 		return nil, &ChunkError{Address: addr, Code: uploadErrorCode(err), Err: err}
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,6 +286,22 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 					want: storer.DirectUploadResult{Receipt: receipt},
 				},
 				{
+					name: "receipt after the same chunk was in flight",
+					reply: func() func(op *pusher.Op) error {
+						inFlight := true
+						return func(op *pusher.Op) error {
+							if inFlight {
+								inFlight = false
+								op.InFlight = true
+								return nil
+							}
+							op.Receipt = receipt
+							return nil
+						}
+					}(),
+					want: storer.DirectUploadResult{Receipt: receipt},
+				},
+				{
 					name:  "stored by the node",
 					reply: func(op *pusher.Op) error { op.Stored = true; return nil },
 					want:  storer.DirectUploadResult{Stored: true},
@@ -337,6 +354,32 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 				_, err = lstore.DirectUploadChunk(ctx, chunktesting.GenerateTestRandomChunk())
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("got %v, want %v", err, context.Canceled)
+				}
+			})
+
+			t.Run("in flight until the caller gives up", func(t *testing.T) {
+				t.Parallel()
+
+				lstore, err := newStorer(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var submits atomic.Int32
+				go func() {
+					for op := range lstore.PusherFeed() {
+						submits.Add(1)
+						op.InFlight = true
+						op.Err <- nil
+					}
+				}()
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				got, err := lstore.DirectUploadChunk(ctx, chunktesting.GenerateTestRandomChunk())
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("got %+v, %v, want %v", got, err, context.DeadlineExceeded)
+				}
+				if n := submits.Load(); n < 2 {
+					t.Fatalf("submitted %d times, want the chunk submitted again", n)
 				}
 			})
 		})
