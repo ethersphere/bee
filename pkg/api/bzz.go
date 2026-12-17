@@ -32,7 +32,9 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/jsonhttp"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/manifest"
+	"github.com/ethersphere/bee/v2/pkg/manifest/mantaray"
 	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/pusher"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
@@ -83,6 +85,7 @@ func (s *Service) bzzUploadHandler(w http.ResponseWriter, r *http.Request) {
 		response("invalid header params", logger, w)
 		return
 	}
+	forceActEncryption(w, headers.Act, &headers.Encrypt)
 
 	var (
 		tag      uint64
@@ -188,6 +191,12 @@ func (s *Service) fileUploadHandler(
 	}{}
 	if response := s.mapStructure(r.URL.Query(), &queries); response != nil {
 		response("invalid query params", logger, w)
+		return
+	}
+	// reject before the body is stored and stamped
+	if len(queries.FileName) > mantaray.MaxPathLength {
+		logger.Debug("file name too long", "file_name_length", len(queries.FileName))
+		jsonhttp.BadRequest(w, "file name too long")
 		return
 	}
 
@@ -330,7 +339,12 @@ func (s *Service) fileUploadHandler(
 	if err != nil {
 		logger.Debug("done split failed", "reference", manifestReference, "error", err)
 		logger.Error(nil, "done split failed")
-		jsonhttp.InternalServerError(w, "done split failed")
+		switch {
+		case errors.Is(err, pusher.ErrCouldNotSync):
+			jsonhttp.InternalServerError(w, errCouldNotSync)
+		default:
+			jsonhttp.InternalServerError(w, "done split failed")
+		}
 		tracing.RecordError(span, err, attribute.String("swarm.operation.action", "putter.Done"))
 		return
 	}
@@ -348,6 +362,7 @@ func (s *Service) fileUploadHandler(
 	if act {
 		w.Header().Set(SwarmActHistoryAddressHeader, historyReference.String())
 		w.Header().Add(AccessControlExposeHeaders, SwarmActHistoryAddressHeader)
+		exposeEncryptionForced(w)
 	}
 
 	jsonhttp.Created(w, bzzUploadResponse{

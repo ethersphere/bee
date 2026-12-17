@@ -1,7 +1,9 @@
-* @gacevicljubisa @martinconic @acud
+# Default owners
+*             @gacevicljubisa @martinconic @acud @sbackend123 @akrem-chabchoub
 
-# Workflows, release configuration and packaging
-/.github/        @ethersphere/release-reviewers
+# CI, release and build files: release reviewers or this repo's owners
+/.github/     @ethersphere/release-reviewers @gacevicljubisa @martinconic @acud @sbackend123 @akrem-chabchoub
+/CODEOWNERS   @ethersphere/release-reviewers @gacevicljubisa @martinconic @acud @sbackend123 @akrem-chabchoub
+Dockerfile*   @ethersphere/release-reviewers @gacevicljubisa @martinconic @acud @sbackend123 @akrem-chabchoub
 /.goreleaser.yml @ethersphere/release-reviewers
-/Dockerfile*     @ethersphere/release-reviewers
-/packaging/      @ethersphere/release-reviewers
+/packaging/   @ethersphere/release-reviewers

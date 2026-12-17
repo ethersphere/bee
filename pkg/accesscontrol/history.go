@@ -35,6 +35,8 @@ type History interface {
 	Add(ctx context.Context, ref swarm.Address, timestamp *int64, metadata *map[string]string) error
 	// Lookup retrieves the entry from the history based on the given timestamp or returns error if not found.
 	Lookup(ctx context.Context, timestamp int64) (manifest.Entry, error)
+	// LatestTimestamp returns the timestamp of the latest entry, or ErrNotFound if the history is empty.
+	LatestTimestamp(ctx context.Context) (int64, error)
 	// Store stores the history to the underlying storage and returns the reference.
 	Store(ctx context.Context) (swarm.Address, error)
 }
@@ -111,7 +113,7 @@ func (h *HistoryStruct) Lookup(ctx context.Context, timestamp int64) (manifest.E
 	}
 
 	reversedTimestamp := math.MaxInt64 - timestamp
-	node, err := h.lookupNode(ctx, reversedTimestamp)
+	node, _, err := h.lookupNode(ctx, reversedTimestamp)
 	if err != nil {
 		switch {
 		case errors.Is(err, manifest.ErrNotFound):
@@ -128,13 +130,27 @@ func (h *HistoryStruct) Lookup(ctx context.Context, timestamp int64) (manifest.E
 	return manifest.NewEntry(swarm.ZeroAddress, map[string]string{}), ErrNotFound
 }
 
-func (h *HistoryStruct) lookupNode(ctx context.Context, searchedTimestamp int64) (*mantaray.Node, error) {
+// LatestTimestamp returns the timestamp of the latest entry, or ErrNotFound if the history is empty.
+func (h *HistoryStruct) LatestTimestamp(ctx context.Context) (int64, error) {
+	node, reversed, err := h.lookupNode(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+	if node == nil {
+		return 0, ErrNotFound
+	}
+	return math.MaxInt64 - reversed, nil
+}
+
+// lookupNode returns the entry with the smallest reversed timestamp at or above searchedTimestamp, and that reversed timestamp.
+func (h *HistoryStruct) lookupNode(ctx context.Context, searchedTimestamp int64) (*mantaray.Node, int64, error) {
 	// before node's timestamp is the closest one that is less than or equal to the searched timestamp
 	// for instance: 2030, 2020, 1994 -> search for 2021 -> before is 2020
-	var beforeNode *mantaray.Node
-	// after node's timestamp is after the latest
-	// for instance: 2030, 2020, 1994 -> search for 1980 -> after is 1994
-	var afterNode *mantaray.Node
+	// a timestamp before every entry finds nothing: search for 1980 -> not found
+	var (
+		beforeNode    *mantaray.Node
+		beforeVersion int64
+	)
 
 	walker := func(pathTimestamp []byte, currNode *mantaray.Node, err error) error {
 		if err != nil {
@@ -142,11 +158,13 @@ func (h *HistoryStruct) lookupNode(ctx context.Context, searchedTimestamp int64)
 		}
 
 		if currNode.IsValueType() && len(currNode.Entry()) > 0 {
-			afterNode = currNode
-
 			match, err := isBeforeMatch(pathTimestamp, searchedTimestamp)
 			if match {
 				beforeNode = currNode
+				beforeVersion, err = bytesToInt64(pathTimestamp)
+				if err != nil {
+					return err
+				}
 				// return error to stop the walk, this is how WalkNode works...
 				return ErrEndIteration
 			}
@@ -161,16 +179,10 @@ func (h *HistoryStruct) lookupNode(ctx context.Context, searchedTimestamp int64)
 	err := rootNode.WalkNode(ctx, []byte{}, h.ls, walker)
 
 	if err != nil && !errors.Is(err, ErrEndIteration) {
-		return nil, fmt.Errorf("history lookup node error: %w", err)
+		return nil, 0, fmt.Errorf("history lookup node error: %w", err)
 	}
 
-	if beforeNode != nil {
-		return beforeNode, nil
-	}
-	if afterNode != nil {
-		return afterNode, nil
-	}
-	return nil, nil
+	return beforeNode, beforeVersion, nil
 }
 
 // Store stores the history to the underlying storage and returns the reference.

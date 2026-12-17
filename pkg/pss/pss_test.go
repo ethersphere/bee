@@ -7,6 +7,7 @@ package pss_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/pushsync"
 	pushsyncmock "github.com/ethersphere/bee/v2/pkg/pushsync/mock"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
+	"github.com/ethersphere/bee/v2/pkg/topology"
 )
 
 // TestSend creates a trojan chunk and sends it using push sync
@@ -67,6 +69,30 @@ func TestSend(t *testing.T) {
 
 	if !bytes.Equal(unwrapTopic[:], topic[:]) {
 		t.Fatalf("topic mismatch: expected %x, got %x", topic[:], unwrapTopic[:])
+	}
+}
+
+// TestSendWantSelf verifies that Send returns the error when push sync
+// answers topology.ErrWantSelf: no peer took the chunk and Send does not
+// store it, so the message was not sent.
+func TestSendWantSelf(t *testing.T) {
+	t.Parallel()
+
+	pushSyncService := pushsyncmock.New(func(context.Context, swarm.Chunk) (*pushsync.Receipt, error) {
+		return nil, topology.ErrWantSelf
+	})
+	p := pss.New(nil, log.Noop)
+	p.SetPushSyncer(pushSyncService)
+
+	privkey, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	targets := pss.Targets([]pss.Target{pss.Target([]byte{1})})
+	err = p.Send(context.Background(), pss.NewTopic("topic"), []byte("some payload"), &stamper{}, &privkey.PublicKey, targets)
+	if !errors.Is(err, topology.ErrWantSelf) {
+		t.Fatalf("got error %v, want %v", err, topology.ErrWantSelf)
 	}
 }
 

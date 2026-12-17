@@ -18,21 +18,46 @@ type next struct {
 	failedAttempts int
 }
 
+// minSweepSize is the number of entries below which expired entries are not
+// swept.
+const minSweepSize = 1024
+
 type WaitNext struct {
-	next map[string]*next
+	next    map[string]*next
+	sweepAt int
 	sync.Mutex
 }
 
 func New() *WaitNext {
 	return &WaitNext{
-		next: make(map[string]*next),
+		next:    make(map[string]*next),
+		sweepAt: minSweepSize,
 	}
+}
+
+// sweep removes entries that no longer affect Waiting or Attempts, so that
+// peers which disconnect and never return do not accumulate. Entries with
+// failed attempts are kept, as the count is needed to prune the peer later.
+// The threshold doubles with the remaining size, which keeps the cost
+// amortized constant per insert. Must be called with the lock held.
+func (r *WaitNext) sweep() {
+	if len(r.next) < r.sweepAt {
+		return
+	}
+	now := time.Now()
+	for k, info := range r.next {
+		if info.failedAttempts == 0 && !now.Before(info.tryAfter) {
+			delete(r.next, k)
+		}
+	}
+	r.sweepAt = max(minSweepSize, 2*len(r.next))
 }
 
 func (r *WaitNext) Set(addr swarm.Address, tryAfter time.Time, attempts int) {
 	r.Lock()
 	defer r.Unlock()
 
+	r.sweep()
 	r.next[addr.ByteString()] = &next{tryAfter: tryAfter, failedAttempts: attempts}
 }
 
@@ -43,6 +68,7 @@ func (r *WaitNext) SetTryAfter(addr swarm.Address, tryAfter time.Time) {
 	if info, ok := r.next[addr.ByteString()]; ok {
 		info.tryAfter = tryAfter
 	} else {
+		r.sweep()
 		r.next[addr.ByteString()] = &next{tryAfter: tryAfter}
 	}
 }

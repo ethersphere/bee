@@ -12,6 +12,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/ethereum/go-ethereum/crypto"
+
 	"github.com/ethersphere/bee/v2/pkg/file"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 )
@@ -29,13 +30,16 @@ var (
 	ErrNothingToAdd = errors.New("nothing to add")
 	// ErrInvalidGranteeList indicates that a stored grantee list is malformed.
 	ErrInvalidGranteeList = errors.New("invalid grantee list")
+	// ErrRevocationIncomplete indicates that a key to remove is not in the grantee list.
+	ErrRevocationIncomplete = errors.New("revocation incomplete: key not in grantee list")
 )
 
 // GranteeList manages a list of public keys.
 type GranteeList interface {
 	// Add adds a list of public keys to the grantee list. It filters out duplicates.
 	Add(addList []*ecdsa.PublicKey) error
-	// Remove removes a list of public keys from the grantee list, if there is any.
+	// Remove removes a list of public keys from the grantee list.
+	// It fails with ErrRevocationIncomplete, leaving the list unchanged, if any key is not a grantee.
 	Remove(removeList []*ecdsa.PublicKey) error
 	// Get simply returns the list of public keys.
 	Get() []*ecdsa.PublicKey
@@ -99,7 +103,8 @@ func (g *GranteeListStruct) Save(ctx context.Context) (swarm.Address, error) {
 	return swarm.NewAddress(refBytes), nil
 }
 
-// Remove removes a list of public keys from the grantee list, if there is any.
+// Remove removes a list of public keys from the grantee list.
+// It removes every copy of each key, and fails without changing the list if any key is not a grantee.
 func (g *GranteeListStruct) Remove(keysToRemove []*ecdsa.PublicKey) error {
 	if len(keysToRemove) == 0 {
 		return ErrNothingToRemove
@@ -108,17 +113,27 @@ func (g *GranteeListStruct) Remove(keysToRemove []*ecdsa.PublicKey) error {
 	if len(g.grantees) == 0 {
 		return ErrNoGranteeFound
 	}
-	grantees := g.grantees
 
-	for _, remove := range keysToRemove {
-		for i := 0; i < len(grantees); i++ {
-			if grantees[i].Equal(remove) {
-				grantees[i] = grantees[len(grantees)-1]
-				grantees = grantees[:len(grantees)-1]
+	removed := make([]bool, len(keysToRemove))
+	kept := make([]*ecdsa.PublicKey, 0, len(g.grantees))
+	for _, grantee := range g.grantees {
+		keep := true
+		for i, remove := range keysToRemove {
+			if grantee.Equal(remove) {
+				removed[i] = true
+				keep = false
 			}
 		}
+		if keep {
+			kept = append(kept, grantee)
+		}
 	}
-	g.grantees = grantees
+	for _, ok := range removed {
+		if !ok {
+			return ErrRevocationIncomplete
+		}
+	}
+	g.grantees = kept
 
 	return nil
 }
@@ -143,9 +158,27 @@ func NewGranteeListReference(ctx context.Context, ls file.LoadSaver, reference s
 	}
 
 	return &GranteeListStruct{
-		grantees: grantees,
+		grantees: dedupe(grantees),
 		loadSave: ls,
 	}, nil
+}
+
+// dedupe returns the keys in their original order without repeats.
+func dedupe(keys []*ecdsa.PublicKey) []*ecdsa.PublicKey {
+	unique := make([]*ecdsa.PublicKey, 0, len(keys))
+	for _, key := range keys {
+		seen := false
+		for _, u := range unique {
+			if u.Equal(key) {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			unique = append(unique, key)
+		}
+	}
+	return unique
 }
 
 func serialize(publicKeys []*ecdsa.PublicKey) ([]byte, error) {

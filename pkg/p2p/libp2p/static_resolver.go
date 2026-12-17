@@ -38,9 +38,12 @@ func newStaticAddressResolver(addr string, lookupIP func(host string) ([]net.IP,
 }
 
 func (r *staticAddressResolver) Resolve(observedAddress ma.Multiaddr) (ma.Multiaddr, error) {
-	observedAddrSplit := strings.Split(observedAddress.String(), "/")
-
 	// if address is not in a form of '/ipversion/ip/protocol/port/...` don't compare to addresses and return it
+	if !isHostPortAddress(observedAddress) {
+		return observedAddress, nil
+	}
+
+	observedAddrSplit := strings.Split(observedAddress.String(), "/")
 	if len(observedAddrSplit) < 5 {
 		return observedAddress, nil
 	}
@@ -93,7 +96,31 @@ func (r *staticAddressResolver) Resolve(observedAddress ma.Multiaddr) (ma.Multia
 	return a, nil
 }
 
+func isHostPortAddress(addr ma.Multiaddr) bool {
+	protocols := addr.Protocols()
+	if len(protocols) < 2 {
+		return false
+	}
+
+	switch protocols[0].Code {
+	case ma.P_IP4, ma.P_IP6, ma.P_DNS, ma.P_DNS4, ma.P_DNS6:
+	default:
+		return false
+	}
+
+	switch protocols[1].Code {
+	case ma.P_TCP, ma.P_UDP:
+		return true
+	default:
+		return false
+	}
+}
+
 func newIPSniHost(ip string, isIPv4 bool) string {
+	if ip == "" {
+		return ""
+	}
+
 	if isIPv4 {
 		return strings.ReplaceAll(ip, ".", "-")
 	}

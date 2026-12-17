@@ -48,6 +48,11 @@ type Option interface {
 
 func (f optionFunc) apply(r *mockController) { f(r) }
 
+// mockKey is a 32-byte key: the encryption keystream has 32-byte segments, so a longer key panics on references over 32 bytes.
+//
+//nolint:gochecknoglobals
+var mockKey, _ = hex.DecodeString("b6ee086390c280eeb9824c331a4427596f0c8510d5564bc1b6168d0059a46e2b")
+
 // New creates a new mock accesscontrol Controller.
 func New(o ...Option) accesscontrol.Controller {
 	storer := mockstorer.New()
@@ -55,7 +60,7 @@ func New(o ...Option) accesscontrol.Controller {
 		historyMap: make(map[string]accesscontrol.History),
 		refMap:     make(map[string]swarm.Address),
 		publisher:  "",
-		encrypter:  encryption.New(encryption.Key("b6ee086390c280eeb9824c331a4427596f0c8510d5564bc1b6168d0059a46e2b"), 0, 0, sha3.NewLegacyKeccak256),
+		encrypter:  encryption.New(encryption.Key(mockKey), 0, 0, sha3.NewLegacyKeccak256),
 		ls:         loadsave.New(storer.ChunkStore(), storer.Cache(), requestPipelineFactory(context.Background(), storer.Cache(), false, redundancy.NONE), redundancy.DefaultDownloadLevel),
 	}
 	for _, v := range o {
@@ -86,7 +91,9 @@ func WithHistory(h accesscontrol.History, ref string) Option {
 func WithPublisher(ref string) Option {
 	return optionFunc(func(m *mockController) {
 		m.publisher = ref
-		m.encrypter = encryption.New(encryption.Key(ref), 0, 0, sha3.NewLegacyKeccak256)
+		h := sha3.NewLegacyKeccak256()
+		_, _ = h.Write([]byte(ref))
+		m.encrypter = encryption.New(encryption.Key(h.Sum(nil)), 0, 0, sha3.NewLegacyKeccak256)
 	})
 }
 
@@ -123,7 +130,7 @@ func (m *mockController) UploadHandler(ctx context.Context, ls file.LoadSaver, r
 	historyRef, _ := swarm.ParseHexAddress("67bdf80a9bbea8eca9c8480e43fdceb485d2d74d5708e45144b8c4adacd13d9c")
 	kvsRef, _ := swarm.ParseHexAddress("3339613565613837623134316665343461613630396333333237656364383934")
 	if m.acceptAll {
-		encryptedRef, _ := swarm.ParseHexAddress("fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396")
+		encryptedRef, _ := swarm.ParseHexAddress("fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396000102030405060708090a0b0c0d0e0f10")
 		return kvsRef, historyRef, encryptedRef, nil
 	}
 	var (
@@ -160,6 +167,8 @@ func (m *mockController) UploadHandler(ctx context.Context, ls file.LoadSaver, r
 	}
 
 	encryptedRef, _ := m.encrypter.Encrypt(reference.Bytes())
+	// a version 1 published reference: the encrypted reference, a 16-byte nonce and the version byte 16
+	encryptedRef = append(append(encryptedRef, encryption.GenerateRandomKey(16)...), 16)
 	m.refMap[hex.EncodeToString(encryptedRef)] = reference
 	return kvsRef, historyRef, swarm.NewAddress(encryptedRef), nil
 }
@@ -174,7 +183,7 @@ func (m *mockController) UpdateHandler(_ context.Context, ls file.LoadSaver, gls
 	}
 	historyRef, _ := swarm.ParseHexAddress("67bdf80a9bbea8eca9c8480e43fdceb485d2d74d5708e45144b8c4adacd13d9c")
 	glRef, _ := swarm.ParseHexAddress("3339613565613837623134316665343461613630396333333237656364383934")
-	eglRef, _ := swarm.ParseHexAddress("fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396")
+	eglRef, _ := swarm.ParseHexAddress("fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396fc4e9fe978991257b897d987bc4ff13058b66ef45a53189a0b4fe84bb3346396000102030405060708090a0b0c0d0e0f10")
 	actref, _ := swarm.ParseHexAddress("39a5ea87b141fe44aa609c3327ecd896c0e2122897f5f4bbacf74db1033c5559")
 	return glRef, eglRef, historyRef, actref, nil
 }

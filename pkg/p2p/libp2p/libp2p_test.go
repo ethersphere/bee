@@ -38,6 +38,7 @@ type libp2pServiceOpts struct {
 	lightNodes         *lightnode.Container
 	notifier           p2p.PickyNotifier
 	autoTLSCertManager libp2p.AutoTLSCertManager
+	denyPrivateCIDRs   bool
 }
 
 // newService constructs a new libp2p service.
@@ -89,7 +90,7 @@ func newService(t *testing.T, networkID uint64, o libp2pServiceOpts) (s *libp2p.
 	opts := o.libp2pOpts
 	opts.Nonce = nonce
 	// Tests connect over loopback / private addresses; allow them by default.
-	opts.AllowPrivateCIDRs = true
+	opts.AllowPrivateCIDRs = !o.denyPrivateCIDRs
 
 	if o.autoTLSCertManager != nil {
 		libp2p.SetAutoTLSCertManager(&opts, o.autoTLSCertManager)

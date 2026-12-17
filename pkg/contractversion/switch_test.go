@@ -81,3 +81,20 @@ func TestActive(t *testing.T) {
 		t.Fatalf("got %v, want stub error", err)
 	}
 }
+
+func TestSelect(t *testing.T) {
+	t.Parallel()
+
+	s, err := contractversion.New(log.Noop, "c", &stubBackend{}, []contractversion.Version[string]{{0, "v0"}, {304, "v1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		block uint64
+		want  string
+	}{{303, "v0"}, {304, "v1"}, {303, "v0"}} {
+		if got := s.Select(tc.block); got != tc.want {
+			t.Errorf("Select(%d)=%s want %s", tc.block, got, tc.want)
+		}
+	}
+}

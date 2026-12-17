@@ -722,7 +722,7 @@ func createRedistributionAgentService(
 		addr,
 		common.Address{},
 		backend,
-		contract,
+		redistribution.Single(contract),
 		postageContract,
 		stakingContract,
 		mockstorer.NewReserve(),

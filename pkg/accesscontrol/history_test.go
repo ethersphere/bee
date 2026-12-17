@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline"
@@ -18,7 +20,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	mockstorer "github.com/ethersphere/bee/v2/pkg/storer/mock"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
-	"github.com/stretchr/testify/assert"
 )
 
 func TestHistoryAdd(t *testing.T) {
@@ -97,11 +98,22 @@ func TestMultiNodeHistoryLookup(t *testing.T) {
 	err = h.Add(ctx, testActRef5, &fifthTime, &mtdt5)
 	assertNoError(t, "5th history add", err)
 
-	// latest
+	// before every entry: no silent fallback to the oldest one
 	searchedTime := time.Date(1980, time.April, 1, 0, 0, 0, 0, time.UTC).Unix()
-	entry, err := h.Lookup(ctx, searchedTime)
-	assertNoError(t, "1st history lookup", err)
+	_, err = h.Lookup(ctx, searchedTime)
+	assert.ErrorIs(t, err, accesscontrol.ErrNotFound)
+
+	// latest
+	entry, err := h.Lookup(ctx, accesscontrol.LatestTimestamp)
+	assertNoError(t, "latest history lookup", err)
 	actRef := entry.Reference()
+	assert.True(t, actRef.Equal(testActRef5))
+	assert.True(t, reflect.DeepEqual(mtdt5, entry.Metadata()))
+
+	// first time
+	entry, err = h.Lookup(ctx, firstTime)
+	assertNoError(t, "1st history lookup", err)
+	actRef = entry.Reference()
 	assert.True(t, actRef.Equal(testActRef1))
 	assert.True(t, reflect.DeepEqual(mtdt1, entry.Metadata()))
 

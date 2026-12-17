@@ -6,10 +6,8 @@ package redistribution_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/contractversion"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/storageincentives/redistribution"
@@ -17,62 +15,48 @@ import (
 
 type backend struct {
 	block uint64
-	err   error
 }
 
-func (b *backend) BlockNumber(context.Context) (uint64, error) { return b.block, b.err }
+func (b *backend) BlockNumber(context.Context) (uint64, error) { return b.block, nil }
 
 type fake struct {
 	redistribution.Contract
-	calls int
+	name string
 }
 
-func (f *fake) IsWinner(context.Context) (bool, error) {
-	f.calls++
-	return true, nil
-}
+// TestVersionedForRound checks that the version is selected by round alone,
+// whatever the current block, so versions change only at round boundaries.
+func TestVersionedForRound(t *testing.T) {
+	t.Parallel()
 
-func (f *fake) Commit(context.Context, []byte, uint64) (common.Hash, error) {
-	f.calls++
-	return common.Hash{}, nil
-}
-
-func setup(t *testing.T, b *backend) (redistribution.Contract, *fake, *fake) {
-	t.Helper()
-	v0, v1 := &fake{}, &fake{}
-	s, err := contractversion.New[redistribution.Contract](log.Noop, "redistribution", b, []contractversion.Version[redistribution.Contract]{
+	v0, v1 := &fake{name: "v0"}, &fake{name: "v1"}
+	// the current block is in round 1, it must not affect the selection
+	s, err := contractversion.New[redistribution.Contract](log.Noop, "redistribution", &backend{block: 152}, []contractversion.Version[redistribution.Contract]{
 		{FromBlock: 0, Impl: v0}, {FromBlock: 152, Impl: v1},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return redistribution.NewVersioned(s), v0, v1
-}
+	c := redistribution.NewVersioned(s, 152)
 
-func TestVersionedForwardsToActive(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
-		block  uint64
-		v0, v1 int
-	}{{151, 2, 0}, {152, 0, 2}} {
-		c, v0, v1 := setup(t, &backend{block: tc.block})
-		if _, err := c.IsWinner(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Commit(context.Background(), nil, 1); err != nil {
-			t.Fatal(err)
-		}
-		if v0.calls != tc.v0 || v1.calls != tc.v1 {
-			t.Fatalf("block %d: got v0=%d v1=%d", tc.block, v0.calls, v1.calls)
+		round uint64
+		want  *fake
+	}{{0, v0}, {1, v1}, {2, v1}, {0, v0}} {
+		if got := c.ForRound(tc.round); got != tc.want {
+			t.Errorf("round %d: got %v, want %s", tc.round, got, tc.want.name)
 		}
 	}
 }
 
-func TestVersionedBackendError(t *testing.T) {
+func TestSingleForRound(t *testing.T) {
 	t.Parallel()
-	want := errors.New("boom")
-	c, _, _ := setup(t, &backend{err: want})
-	if _, err := c.IsWinner(context.Background()); !errors.Is(err, want) {
-		t.Fatalf("got %v", err)
+
+	f := &fake{name: "only"}
+	c := redistribution.Single(f)
+	for _, round := range []uint64{0, 1, 81017} {
+		if got := c.ForRound(round); got != f {
+			t.Errorf("round %d: got %v, want %s", round, got, f.name)
+		}
 	}
 }

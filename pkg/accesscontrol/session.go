@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/btcsuite/btcd/btcec/v2"
+
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 )
 
 var (
-	// ErrInvalidPublicKey is an error that is returned when a public key is nil.
+	// ErrInvalidPublicKey is an error that is returned when a public key is nil or not on the secp256k1 curve.
 	ErrInvalidPublicKey = errors.New("invalid public key")
 	// ErrSecretKeyInfinity is an error that is returned when the shared secret is a point at infinity.
 	ErrSecretKeyInfinity = errors.New("shared secret is point at infinity")
@@ -34,11 +36,18 @@ type SessionStruct struct {
 
 // Key returns a derived key for each nonce.
 func (s *SessionStruct) Key(publicKey *ecdsa.PublicKey, nonces [][]byte) ([][]byte, error) {
-	if publicKey == nil {
+	//nolint:staticcheck // SA1019: ecdsa fields are deprecated, but secp256k1 is not supported by crypto/ecdh
+	if publicKey == nil || publicKey.X == nil || publicKey.Y == nil {
+		return nil, ErrInvalidPublicKey
+	}
+	// The curve is ours, not the caller's: an off-curve point would leak the private scalar.
+	curve := btcec.S256()
+	//nolint:staticcheck // SA1019: ecdsa fields are deprecated, but secp256k1 is not supported by crypto/ecdh
+	if !curve.IsOnCurve(publicKey.X, publicKey.Y) {
 		return nil, ErrInvalidPublicKey
 	}
 	//nolint:staticcheck // SA1019: ecdsa fields are deprecated, but secp256k1 is not supported by crypto/ecdh
-	x, y := publicKey.ScalarMult(publicKey.X, publicKey.Y, s.key.D.Bytes())
+	x, y := curve.ScalarMult(publicKey.X, publicKey.Y, s.key.D.Bytes())
 	if x == nil || y == nil {
 		return nil, ErrSecretKeyInfinity
 	}

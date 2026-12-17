@@ -346,6 +346,17 @@ func (s *Service) Handle(ctx context.Context, stream p2p.Stream, peerMultiaddrs 
 
 	advertisableUnderlays := make([]ma.Multiaddr, len(observedUnderlays))
 	for i, observedUnderlay := range observedUnderlays {
+		// The observed underlays end up in the address we sign, so they must
+		// belong to us, as is checked for the dialer in Handshake.
+		observedUnderlayAddrInfo, err := libp2ppeer.AddrInfoFromP2pAddr(observedUnderlay)
+		if err != nil {
+			return nil, fmt.Errorf("extract addr from P2P: %w", err)
+		}
+
+		if s.libp2pID != observedUnderlayAddrInfo.ID {
+			return nil, fmt.Errorf("received peer ID %s does not match ours %s", observedUnderlayAddrInfo.ID.String(), s.libp2pID.String())
+		}
+
 		advertisableUnderlay, err := s.advertisableAddresser.Resolve(observedUnderlay)
 		if err != nil {
 			return nil, err

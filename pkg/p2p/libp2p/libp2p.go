@@ -88,6 +88,13 @@ const (
 
 	IncomingStreamCountLimit = 5_000
 	OutgoingStreamCountLimit = 10_000
+	// IncomingStreamCountPerPeerLimit bounds the inbound streams of a single
+	// peer, so that it cannot take the whole IncomingStreamCountLimit. An
+	// honest peer stays well below it: pullsync uses at most two streams per
+	// bin, pushsync at most the pusher and direct upload concurrency, plus
+	// retrieval bursts. It matches the per-peer limit the libp2p resource
+	// manager defaults scale to on a 16 GiB host.
+	IncomingStreamCountPerPeerLimit = 512
 )
 
 type Service struct {
@@ -231,6 +238,9 @@ func New(ctx context.Context, signer beecrypto.Signer, networkID uint64, overlay
 			StreamsOutbound: OutgoingStreamCountLimit,
 			StreamsInbound:  IncomingStreamCountLimit,
 		},
+		PeerDefault: rcmgr.ResourceLimits{
+			StreamsInbound: IncomingStreamCountPerPeerLimit,
+		},
 	}
 
 	// Create our limits by using our cfg and replacing the default values with values from `scaledDefaultLimits`
@@ -333,6 +343,12 @@ func New(ctx context.Context, signer beecrypto.Signer, networkID uint64, overlay
 		libp2p.Peerstore(libp2pPeerstore),
 		libp2p.UserAgent(userAgent()),
 		libp2p.ResourceManager(rm),
+	}
+
+	if !o.AllowPrivateCIDRs {
+		// filterSupportedAddresses drops private IP addresses, but a DNS
+		// name is only resolved when dialing.
+		opts = append(opts, libp2p.ConnectionGater(privateAddrDialGater{}))
 	}
 
 	if o.NATAddr == "" && o.NATWSSAddr == "" {
@@ -710,7 +726,7 @@ func (s *Service) handleIncoming(stream network.Stream) {
 
 			if s.lightNodes.Count() > s.lightNodeLimit {
 				// kick another node to fit this one in
-				p, err := s.lightNodes.RandomPeer(peer.Address)
+				p, err := s.lightNodeToEvict(peer.Address)
 				if err != nil {
 					s.logger.Debug("stream handler: can't find a peer slot for light node", "error", err)
 					_ = s.Disconnect(peer.Address, "unable to find peer slot for light node")

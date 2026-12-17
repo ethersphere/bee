@@ -76,7 +76,14 @@ func Respond(w http.ResponseWriter, statusCode int, response any) {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(EscapeHTML)
 	if err := enc.Encode(response); err != nil {
-		panic(err)
+		// The response cannot be encoded, for example a NaN float, so report
+		// the failure instead of crashing the handler goroutine.
+		statusCode = http.StatusInternalServerError
+		b.Reset()
+		_ = enc.Encode(&StatusResponse{
+			Message: fmt.Sprintf("%s: %v", http.StatusText(statusCode), err),
+			Code:    statusCode,
+		})
 	}
 	if DefaultContentTypeHeader != "" {
 		w.Header().Set("Content-Type", DefaultContentTypeHeader)

@@ -675,15 +675,17 @@ func TestForwarderDoesNotUseHopMemory(t *testing.T) {
 		storerNode, _ := createPushSyncNodeWithRadius(t, storer, defaultPrices, nil, nil, hopSigner(t, n.anchor, true), hopRadius, mock.WithClosestPeerErr(topology.ErrWantSelf))
 
 		// the forwarder and its two peers are outside the neighborhood; every
-		// push of the forwarder gets to the storer
-		forwarderAddr := flipBits(n.anchor, 0, 254)
+		// push of the forwarder gets to the storer. The forwarder differs from
+		// the chunk only in bit 0, so it is closer to the chunk than the
+		// origin and does not reject the push as forwarded away.
+		chunk := n.chunk()
+		forwarderAddr := flipBits(chunk.Address(), 0)
 		closer, farther := flipBits(n.anchor, 1), flipBits(n.anchor, 0, 2)
 		forwarderRecorder := streamtest.New(streamtest.WithProtocols(storerNode.Protocol()), streamtest.WithBaseAddr(forwarderAddr))
 		forwarder, _ := createPushSyncNodeWithRadius(t, forwarderAddr, defaultPrices, forwarderRecorder, nil, nil, hopRadius, mock.WithPeers(closer, farther))
 		n.handlers[n.hops[0].String()] = forwarder.Protocol()
 
 		// an origin with these records sends to the farther peer first
-		chunk := n.chunk()
 		forwarder.FirstHops().View(hopRadius, chunk.Address())
 		forwarder.FirstHops().Valid(hopRadius, chunk.Address(), farther)
 		forwarder.FirstHops().ClaimProbe(hopRadius, chunk.Address())

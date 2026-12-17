@@ -177,6 +177,13 @@ func TestNewJoinerMalformedRootChunk(t *testing.T) {
 			wantErr: swarm.ErrInvalidChunk,
 		},
 		{
+			// the span does not fit the int64 offsets of the joiner
+			name:    "span larger than the maximum offset",
+			addr:    swarm.NewAddress(make([]byte, swarm.HashSize)),
+			data:    []byte{0, 0, 0, 0, 0, 0, 0, 0x80},
+			wantErr: joiner.ErrMalformedTrie,
+		},
+		{
 			name:    "empty address",
 			addr:    swarm.NewAddress(nil),
 			data:    make([]byte, swarm.ChunkWithSpanSize),
