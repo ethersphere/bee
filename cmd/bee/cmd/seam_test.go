@@ -12,6 +12,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
@@ -546,4 +547,84 @@ func checkPinning(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 		return fmt.Errorf("has pin after delete: %v, %w; want false", has, err)
 	}
 	return nil
+}
+
+// lockedBuffer is a buffer that takes writes from several goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestNodeOverlay checks that node.Bee.Overlay is the overlay address the
+// node uses, as it logs it at start.
+func TestNodeOverlay(t *testing.T) {
+	stopErr := errors.New("stop")
+	var (
+		out     lockedBuffer // the node logs from several goroutines
+		overlay swarm.Address
+	)
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "info"),
+		cmd.WithOutput(&out),
+		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
+			overlay = b.Overlay
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if overlay.IsZero() {
+		t.Fatal("node.Overlay not set")
+	}
+	want := fmt.Sprintf(`"msg"="using overlay address" "address"="%s"`, overlay)
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("node.Overlay %s is not the overlay the node logged", overlay)
+	}
+}
+
+// TestNodeStabilized checks that node.Bee.Stabilized reports the node's
+// startup warmup: a node that just started is still in it.
+func TestNodeStabilized(t *testing.T) {
+	stopErr := errors.New("stop")
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
+			switch {
+			case b.Stabilized == nil:
+				checkErr = errors.New("node.Stabilized not set")
+			case b.Stabilized():
+				checkErr = errors.New("a node that just started reports it is past its warmup")
+			}
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
 }

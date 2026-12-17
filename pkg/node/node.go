@@ -97,6 +97,14 @@ import (
 const LoggerName = "node"
 
 type Bee struct {
+	// Overlay is the node's overlay address, for embedding programs that
+	// need to know a receipt is the node's own. It is set once NewBee
+	// returns.
+	Overlay swarm.Address
+	// Stabilized reports whether the node is past its startup warmup: until
+	// then the pusher holds pushes back and push sync refuses them, as
+	// bee's PSS send does. It is set once NewBee returns.
+	Stabilized func() bool
 	// RPCService is the node's in-process service for embedding programs.
 	// It is set once NewBee returns.
 	RPCService RPCService
@@ -773,6 +781,7 @@ func NewBee(
 		return nil, fmt.Errorf("rate stabilizer configuration failed: %w", err)
 	}
 	b.stabilizationDetector = detector
+	b.Stabilized = detector.IsStabilized
 
 	detector.OnMonitoringStart = func(t time.Time) {
 		logger.Info("node warmup check initiated. monitoring activity rate to determine readiness.", "startTime", t)
@@ -998,6 +1007,7 @@ func NewBee(
 	if err := self.check(swarmAddress); err != nil {
 		return nil, err
 	}
+	b.Overlay = swarmAddress
 	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, self, syncStatusFn)
 	b.Uploads = localStore
 	b.Pinning = pinning{db: localStore}
