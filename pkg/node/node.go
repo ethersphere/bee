@@ -1037,13 +1037,12 @@ func NewBee(
 	b.AccessControl = &AccessControl{Controller: accesscontrol, Publisher: publicKey}
 
 	b.Stamping = &Stamping{
-		Issuers:      post,
-		Stamps:       stamperStore,
-		Batches:      batchStore,
-		Signer:       signer,
-		ChainEnabled: chainEnabled,
-		BlockTime:    o.BlockTime,
-		SyncStatus:   syncStatusFn,
+		Issuers:    post,
+		Stamps:     stamperStore,
+		Batches:    batchStore,
+		Signer:     signer,
+		BlockTime:  o.BlockTime,
+		SyncStatus: syncStatusFn,
 	}
 	if chainEnabled {
 		b.Stamping.Contract = &PostageContract{

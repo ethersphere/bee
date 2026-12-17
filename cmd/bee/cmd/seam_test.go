@@ -257,8 +257,8 @@ func TestWithOpenStamping(t *testing.T) {
 	if got.Stamps != stamps || got.Issuers != issuers {
 		t.Fatal("node.Stamping does not hold the state the opener returned")
 	}
-	if got.ChainEnabled || got.Contract != nil {
-		t.Fatalf("chain enabled %v, contract %v: want neither without a chain", got.ChainEnabled, got.Contract)
+	if got.Contract != nil {
+		t.Fatalf("contract %v: want none without a chain", got.Contract)
 	}
 }
 

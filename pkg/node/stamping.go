@@ -37,16 +37,14 @@ type Stamping struct {
 	// Signer signs stamps. It is the node key, the owner of the node's
 	// batches.
 	Signer crypto.Signer
-	// ChainEnabled is false on an ultra-light node, which has no chain
-	// backend: no batches, and bee's postage routes answer 403.
-	ChainEnabled bool
 	// BlockTime is the chain's block time, used to estimate a batch's TTL.
 	BlockTime time.Duration
 	// SyncStatus reports whether the postage sync has reached the chain tip,
 	// and its error if it failed. Until then bee's postage routes answer 503.
 	SyncStatus func() (isDone bool, err error)
 	// Contract is the node's postage contract client, to buy and change the
-	// node's batches. It is nil when the node has no chain backend.
+	// node's batches. It is nil when the node has no chain backend (an
+	// ultra-light node): no batches, and bee's postage routes answer 403.
 	Contract *PostageContract
 }
 
