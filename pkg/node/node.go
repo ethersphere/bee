@@ -106,6 +106,9 @@ type Bee struct {
 	// Uploads is the node's upload store and tags, for embedding programs
 	// that serve deferred and pinned uploads. It is set once NewBee returns.
 	Uploads Uploads
+	// Pinning is the node's pin store, for embedding programs that serve
+	// the pin API. It is set once NewBee returns.
+	Pinning Pinning
 	// Stewardship is the node's network retrievability check, for embedding
 	// programs that serve GET /stewardship. It is set once NewBee returns.
 	Stewardship Stewardship
@@ -997,6 +1000,7 @@ func NewBee(
 	}
 	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, self, syncStatusFn)
 	b.Uploads = localStore
+	b.Pinning = pinning{db: localStore}
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {

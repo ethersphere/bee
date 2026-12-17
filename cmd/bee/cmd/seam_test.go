@@ -20,6 +20,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline"
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline/builder"
 	"github.com/ethersphere/bee/v2/pkg/file/redundancy"
+	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/storage"
@@ -451,6 +452,98 @@ func checkAccessControl(ctx context.Context, b *node.Bee) error {
 	}
 	if !got.Equal(ref) {
 		return fmt.Errorf("decrypted %s, want %s", got, ref)
+	}
+	return nil
+}
+
+// TestNodePinning checks that node.Bee.Pinning is the node's own pin store:
+// a chunk put in a new collection is pinned under its root, listed, counted
+// by the pin check (alone, and among all pins with a second one) and readable through the RPC
+// service; unpinning removes it, as bee's pin API needs.
+func TestNodePinning(t *testing.T) {
+	stopErr := errors.New("stop")
+	ch := testingc.GenerateTestRandomChunk()
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(ctx context.Context, b *node.Bee, _ *viper.Viper) error {
+			checkErr = checkPinning(ctx, b, ch)
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+}
+
+func checkPinning(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
+	if b.Pinning == nil {
+		return errors.New("node.Pinning not set")
+	}
+	root := ch.Address()
+	// A second pin, so a check of one pin is told from a check of all.
+	other := testingc.GenerateTestRandomChunk()
+	for _, c := range []swarm.Chunk{ch, other} {
+		collection, err := b.Pinning.NewCollection(ctx)
+		if err != nil {
+			return fmt.Errorf("new collection: %w", err)
+		}
+		if err := collection.Put(ctx, c); err != nil {
+			return fmt.Errorf("put: %w", err)
+		}
+		if err := collection.Done(c.Address()); err != nil {
+			return fmt.Errorf("done: %w", err)
+		}
+	}
+	if has, err := b.Pinning.HasPin(root); err != nil || !has {
+		return fmt.Errorf("has pin: %v, %w; want true", has, err)
+	}
+	pins, err := b.Pinning.Pins()
+	if err != nil {
+		return fmt.Errorf("pins: %w", err)
+	}
+	if !slices.ContainsFunc(pins, root.Equal) {
+		return fmt.Errorf("root %s not in pins %v", root, pins)
+	}
+	check := func(of swarm.Address) []storer.PinStat {
+		out := make(chan storer.PinStat)
+		go b.Pinning.CheckPins(ctx, log.Noop, of, out)
+		var stats []storer.PinStat
+		for s := range out {
+			stats = append(stats, s)
+		}
+		return stats
+	}
+	want := storer.PinStat{Ref: root, Total: 1}
+	same := func(s storer.PinStat) bool {
+		return s.Ref.Equal(want.Ref) && s.Total == want.Total && s.Missing == want.Missing && s.Invalid == want.Invalid
+	}
+	if got := check(root); len(got) != 1 || !same(got[0]) {
+		return fmt.Errorf("check of the pin: %v, want [%v]", got, want)
+	}
+	if got := check(swarm.ZeroAddress); len(got) != 2 || !slices.ContainsFunc(got, same) {
+		return fmt.Errorf("check of all pins: %v, want %v among them", got, want)
+	}
+	read, err := b.RPCService.Get(ctx, root)
+	if err != nil {
+		return fmt.Errorf("read back through the rpc service: %w", err)
+	}
+	if !bytes.Equal(read.Data(), ch.Data()) {
+		return errors.New("read back other data")
+	}
+	if err := b.Pinning.DeletePin(ctx, root); err != nil {
+		return fmt.Errorf("delete pin: %w", err)
+	}
+	if has, err := b.Pinning.HasPin(root); err != nil || has {
+		return fmt.Errorf("has pin after delete: %v, %w; want false", has, err)
 	}
 	return nil
 }
