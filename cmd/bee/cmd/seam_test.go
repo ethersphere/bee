@@ -62,6 +62,43 @@ func TestWithCommandFlags(t *testing.T) {
 	}
 }
 
+// TestWithCommandFlagsDuplicate checks that a flag the command already has
+// is an error from NewCommand, not a panic.
+func TestWithCommandFlagsDuplicate(t *testing.T) {
+	extra := func(fs *pflag.FlagSet) { fs.StringP("extra", "x", "", "extra") }
+	for _, tc := range []struct {
+		name string
+		opts []cmd.Option
+		want string
+	}{{
+		name: "start's own flag",
+		opts: []cmd.Option{cmd.WithCommandFlags("start", func(fs *pflag.FlagSet) { fs.String("data-dir", "", "") })},
+		want: "--data-dir",
+	}, {
+		name: "inherited flag",
+		opts: []cmd.Option{cmd.WithCommandFlags("start", func(fs *pflag.FlagSet) { fs.String("config", "", "") })},
+		want: "--config",
+	}, {
+		name: "registered twice",
+		opts: []cmd.Option{cmd.WithCommandFlags("start", extra), cmd.WithCommandFlags("start", extra)},
+		want: "--extra",
+	}, {
+		name: "shorthand",
+		opts: []cmd.Option{
+			cmd.WithCommandFlags("start", extra),
+			cmd.WithCommandFlags("start", func(fs *pflag.FlagSet) { fs.BoolP("other", "x", false, "") }),
+		},
+		want: "-x (--other)",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := cmd.NewCommand(append([]cmd.Option{cmd.WithHomeDir(homeDir)}, tc.opts...)...)
+			if err == nil || !strings.Contains(err.Error(), tc.want+" is already defined") {
+				t.Fatalf("got error %v, want one naming %s", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWithRootName(t *testing.T) {
 	c, err := cmd.NewCommand(cmd.WithHomeDir(homeDir), cmd.WithRootName("outer"))
 	if err != nil {
@@ -257,6 +294,98 @@ func TestWithOpenStampingError(t *testing.T) {
 	}
 	if got := out.String(); !strings.Contains(got, "failed to build bee node") || !strings.Contains(got, openErr.Error()) {
 		t.Fatalf("log %q: want the opener's error", got)
+	}
+}
+
+// closeStore and closeIssuers record that the node closed what they wrap.
+type closeStore struct {
+	storage.Store
+	closed bool
+}
+
+func (s *closeStore) Close() error { s.closed = true; return s.Store.Close() }
+
+type closeIssuers struct {
+	postage.Service
+	closed bool
+}
+
+func (s *closeIssuers) Close() error { s.closed = true; return s.Service.Close() }
+
+// TestWithOpenStampingNil checks that the node doesn't start when the opener
+// returns no error but no store or no issuers, and closes the half it got.
+func TestWithOpenStampingNil(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		keepStore, keepIssuers bool
+	}{
+		{name: "neither"},
+		{name: "no issuers", keepStore: true},
+		{name: "no store", keepIssuers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				started bool
+				out     bytes.Buffer
+				stamps  *closeStore
+				issuers *closeIssuers
+			)
+			c, err := cmd.NewCommand(
+				cmd.WithHomeDir(homeDir),
+				startArgs(t, "error"),
+				cmd.WithOutput(&out),
+				cmd.WithOpenStamping(func(p node.StampingParams) (storage.Store, postage.Service, error) {
+					s, i, err := node.OpenStamping(p)
+					if err != nil {
+						return nil, nil, err
+					}
+					stamps, issuers = &closeStore{Store: s}, &closeIssuers{Service: i}
+					var (
+						retStore   storage.Store
+						retIssuers postage.Service
+					)
+					if tc.keepStore {
+						retStore = stamps
+					}
+					if tc.keepIssuers {
+						retIssuers = issuers
+					}
+					return retStore, retIssuers, nil
+				}),
+				cmd.WithPostNodeStart(func(context.Context, *node.Bee, *viper.Viper) error {
+					started = true
+					return nil
+				}),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if started {
+				t.Fatal("node started without its stamping state")
+			}
+			if got := out.String(); !strings.Contains(got, node.ErrNoStampingState.Error()) {
+				t.Fatalf("log %q: want %v", got, node.ErrNoStampingState)
+			}
+			if stamps == nil {
+				t.Fatal("opener not called")
+			}
+			if stamps.closed != tc.keepStore {
+				t.Errorf("store closed %t, want %t: the node closes only what it got", stamps.closed, tc.keepStore)
+			}
+			if issuers.closed != tc.keepIssuers {
+				t.Errorf("issuers closed %t, want %t: the node closes only what it got", issuers.closed, tc.keepIssuers)
+			}
+			// Close what the opener kept back.
+			if !tc.keepIssuers {
+				_ = issuers.Service.Close()
+			}
+			if !tc.keepStore {
+				_ = stamps.Store.Close()
+			}
+		})
 	}
 }
 

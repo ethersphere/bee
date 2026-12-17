@@ -5,6 +5,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -113,7 +114,14 @@ func sharePostageWrites(st *Stamping) *semaphore.Weighted {
 // Options.OpenStamping lets a program that embeds the node and stamps itself
 // own the state; without it the node uses OpenStamping. Whoever opens it,
 // there is still one instance per node (see Stamping).
+//
+// It must return both or an error: the node refuses to start with
+// ErrNoStampingState otherwise.
 type OpenStampingFunc func(StampingParams) (stamps storage.Store, issuers postage.Service, err error)
+
+// ErrNoStampingState is returned when an OpenStampingFunc returns no error but
+// no stamper store or no stamp issuers.
+var ErrNoStampingState = errors.New("node: the stamping opener returned no stamper store or no stamp issuers")
 
 // OpenStamping is the node's own stamping state: the stamper store in
 // <data-dir>/stamperstore, and the stamp issuers read from it. After an

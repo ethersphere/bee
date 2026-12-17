@@ -88,7 +88,20 @@ type DirectUploadResult struct {
 // Unlike a DirectUpload session, it does not wait for peers: when the node
 // has none to push to, it returns topology.ErrNotFound, so the caller decides
 // whether and when to try again.
-func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (DirectUploadResult, error) {
+//
+// Its calls and their duration, the whole push, are in the netstore metrics
+// as method DirectUploadChunk.
+func (db *DB) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (_ DirectUploadResult, err error) {
+	dur := captureDuration(time.Now())
+	defer func() {
+		db.metrics.MethodCallsDuration.WithLabelValues("netstore", "DirectUploadChunk").Observe(dur())
+		status := "success"
+		if err != nil {
+			status = "failure"
+		}
+		db.metrics.MethodCalls.WithLabelValues("netstore", "DirectUploadChunk", status).Inc()
+	}()
+
 	select {
 	case db.directUploadLimiter <- struct{}{}:
 	case <-ctx.Done():

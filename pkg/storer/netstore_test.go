@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	storer "github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/ethersphere/bee/v2/pkg/topology"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 )
 
 type testRetrieval struct {
@@ -345,6 +348,14 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 					if got.Receipt != tc.want.Receipt || got.Stored != tc.want.Stored {
 						t.Fatalf("got %+v, want %+v", got, tc.want)
 					}
+					status := "success"
+					if tc.wantErr != nil {
+						status = "failure"
+					}
+					calls, timed := directUploadMetrics(t, lstore)
+					if want := map[string]uint64{status: 1}; !maps.Equal(calls, want) || timed != 1 {
+						t.Fatalf("got calls %v, %d timed, want %v, 1 timed", calls, timed, want)
+					}
 				})
 			}
 
@@ -520,4 +531,40 @@ func TestNetStore(t *testing.T) {
 			return db, err
 		})
 	})
+}
+
+// directUploadMetrics returns the netstore's DirectUploadChunk calls by
+// status, and how many were timed.
+func directUploadMetrics(t *testing.T, db *storer.DB) (map[string]uint64, uint64) {
+	t.Helper()
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(db.Metrics()...)
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := func(m *dto.Metric) map[string]string {
+		l := make(map[string]string)
+		for _, p := range m.GetLabel() {
+			l[p.GetName()] = p.GetValue()
+		}
+		return l
+	}
+	calls := make(map[string]uint64)
+	var timed uint64
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			l := labels(m)
+			if l["component"] != "netstore" || l["method"] != "DirectUploadChunk" {
+				continue
+			}
+			switch f.GetName() {
+			case "bee_localstore_method_calls":
+				calls[l["status"]] += uint64(m.GetCounter().GetValue())
+			case "bee_localstore_method_calls_duration":
+				timed += m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return calls, timed
 }

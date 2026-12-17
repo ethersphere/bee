@@ -604,6 +604,16 @@ func NewBee(
 	if err != nil {
 		return nil, fmt.Errorf("stamping state: %w", err)
 	}
+	if stamperStore == nil || post == nil {
+		// Close the half that was opened: the node won't.
+		if stamperStore != nil {
+			_ = stamperStore.Close()
+		}
+		if post != nil {
+			_ = post.Close()
+		}
+		return nil, fmt.Errorf("stamping state: %w", ErrNoStampingState)
+	}
 	b.stamperStoreCloser = stamperStore
 	b.postageServiceCloser = post
 	batchStore.SetBatchExpiryHandler(post)

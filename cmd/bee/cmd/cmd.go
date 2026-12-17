@@ -264,15 +264,46 @@ func newCommand(opts ...option) (c *command, err error) {
 	}
 	for name, registers := range c.commandFlags {
 		for _, sub := range c.root.Commands() {
-			if sub.Name() == name {
-				for _, register := range registers {
-					register(sub.Flags())
+			if sub.Name() != name {
+				continue
+			}
+			for _, register := range registers {
+				if err := addCommandFlags(sub, register); err != nil {
+					return nil, err
 				}
 			}
 		}
 	}
 
 	return c, nil
+}
+
+// addCommandFlags adds the flags register defines to cmd, or returns an
+// error if one is already defined there (pflag panics on a redefinition).
+func addCommandFlags(cmd *cobra.Command, register func(*pflag.FlagSet)) error {
+	fs := pflag.NewFlagSet(cmd.Name(), pflag.ContinueOnError)
+	register(fs)
+	var err error
+	fs.VisitAll(func(f *pflag.Flag) {
+		if err != nil {
+			return
+		}
+		for _, defined := range []*pflag.FlagSet{cmd.Flags(), cmd.InheritedFlags()} {
+			if defined.Lookup(f.Name) != nil {
+				err = fmt.Errorf("command %s: flag --%s is already defined", cmd.Name(), f.Name)
+				return
+			}
+			if f.Shorthand != "" && defined.ShorthandLookup(f.Shorthand) != nil {
+				err = fmt.Errorf("command %s: flag -%s (--%s) is already defined", cmd.Name(), f.Shorthand, f.Name)
+				return
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	cmd.Flags().AddFlagSet(fs)
+	return nil
 }
 
 func (c *command) Execute() (err error) {
@@ -607,7 +638,8 @@ func WithExtraCommands(cmds ...*cobra.Command) Option {
 
 // WithCommandFlags registers extra flags onto an existing command (e.g.
 // "start"). Multiple registrations for the same command compose (all are applied).
-// The flags become Viper-bound and pass the unknown-params guard.
+// The flags become Viper-bound and pass the unknown-params guard. A flag the
+// command already has, its own or inherited, makes NewCommand return an error.
 // Only top-level commands are matched by name; if commandName matches no
 // top-level command the registration is silently ignored.
 func WithCommandFlags(commandName string, register func(*pflag.FlagSet)) Option {
