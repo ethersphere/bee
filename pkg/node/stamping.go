@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/postage/postagecontract"
@@ -29,14 +29,16 @@ type Stamping struct {
 	// Issuers holds the stamp issuers of the batches this node owns: their
 	// bucket counters and whether a batch is usable.
 	Issuers postage.Service
-	// Stamps is the stamper store: the stamp issued for each batch and chunk
-	// identity, so a chunk uploaded again keeps its index.
-	Stamps storage.Store
 	// Batches is the node's view of all batches on chain.
 	Batches postage.Storer
-	// Signer signs stamps. It is the node key, the owner of the node's
-	// batches.
-	Signer crypto.Signer
+	// Owner is the node's Ethereum address: it owns the node's batches and
+	// signs their stamps.
+	Owner common.Address
+	// NewStamper returns a stamper for one of the node's batches. It signs
+	// with the node key and keeps the stamp issued for each chunk identity in
+	// the node's stamper store, so a chunk uploaded again keeps its index.
+	// The key and the store stay in the node.
+	NewStamper func(*postage.StampIssuer) postage.Stamper
 	// BlockTime is the chain's block time, used to estimate a batch's TTL.
 	BlockTime time.Duration
 	// SyncStatus reports whether the postage sync has reached the chain tip,

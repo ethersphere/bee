@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
 	"github.com/ethersphere/bee/v2/pkg/accesscontrol"
+	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/file/loadsave"
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline"
 	"github.com/ethersphere/bee/v2/pkg/file/pipeline/builder"
@@ -176,7 +178,7 @@ func TestWithPreNodeShutdown(t *testing.T) {
 		}),
 		cmd.WithPreNodeShutdown(func() error {
 			called = true
-			_, storeReadErr = bee.Stamping.Stamps.Count(&postage.StampIssuerItem{})
+			_, storeReadErr = stampOnce(bee.Stamping)
 			return nil
 		}),
 	)
@@ -191,10 +193,10 @@ func TestWithPreNodeShutdown(t *testing.T) {
 		t.Fatal("pre node shutdown hook not called")
 	}
 	if storeReadErr != nil {
-		t.Fatalf("stamper store read in the hook: %v; want the node's state still open", storeReadErr)
+		t.Fatalf("stamp in the hook: %v; want the node's state still open", storeReadErr)
 	}
-	// The same read fails once the node has shut down: the hook ran first.
-	if _, afterShutdown = bee.Stamping.Stamps.Count(&postage.StampIssuerItem{}); afterShutdown == nil {
+	// The same stamp fails once the node has shut down: the hook ran first.
+	if _, afterShutdown = stampOnce(bee.Stamping); afterShutdown == nil {
 		t.Fatal("stamper store still open after the node stopped; the check above proves nothing")
 	}
 }
@@ -221,11 +223,13 @@ func startArgs(t *testing.T, verbosity string) cmd.Option {
 // issuers it returned; without a chain there is no postage contract.
 func TestWithOpenStamping(t *testing.T) {
 	var (
-		opened  bool
-		stamps  storage.Store
-		issuers postage.Service
-		got     *node.Stamping
-		stopErr = errors.New("stop")
+		opened   bool
+		stamps   storage.Store
+		issuers  postage.Service
+		got      *node.Stamping
+		stamped  int
+		stampErr error
+		stopErr  = errors.New("stop")
 	)
 	c, err := cmd.NewCommand(
 		cmd.WithHomeDir(homeDir),
@@ -239,6 +243,10 @@ func TestWithOpenStamping(t *testing.T) {
 		}),
 		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
 			got = b.Stamping
+			// A stamp from node.Stamping lands in the opener's store.
+			if _, stampErr = stampOnce(b.Stamping); stampErr == nil {
+				stamped, stampErr = stamps.Count(&postage.StampItem{})
+			}
 			return stopErr
 		}),
 	)
@@ -248,13 +256,19 @@ func TestWithOpenStamping(t *testing.T) {
 	if err := c.Execute(); !errors.Is(err, stopErr) {
 		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
 	}
+	if stampErr != nil {
+		t.Fatal(stampErr)
+	}
+	if stamped != 1 {
+		t.Fatalf("%d stamps in the opener's store, want the one node.Stamping issued", stamped)
+	}
 	if !opened {
 		t.Fatal("opener not called")
 	}
 	if got == nil {
 		t.Fatal("node.Stamping not set")
 	}
-	if got.Stamps != stamps || got.Issuers != issuers {
+	if got.Issuers != issuers {
 		t.Fatal("node.Stamping does not hold the state the opener returned")
 	}
 	if got.Contract != nil {
@@ -557,11 +571,14 @@ func checkAccessControl(ctx context.Context, b *node.Bee) error {
 	if b.AccessControl == nil || b.AccessControl.Controller == nil {
 		return errors.New("node.AccessControl not set")
 	}
-	key, err := b.Stamping.Signer.PublicKey()
-	if err != nil {
-		return fmt.Errorf("node key: %w", err)
+	if b.AccessControl.Publisher == nil {
+		return errors.New("access control publisher not set")
 	}
-	if b.AccessControl.Publisher == nil || !b.AccessControl.Publisher.Equal(key) {
+	publisher, err := crypto.NewEthereumAddress(*b.AccessControl.Publisher)
+	if err != nil {
+		return fmt.Errorf("publisher address: %w", err)
+	}
+	if !bytes.Equal(publisher, b.Stamping.Owner.Bytes()) {
 		return errors.New("access control publisher is not the node key")
 	}
 
@@ -756,4 +773,21 @@ func TestNodeStabilized(t *testing.T) {
 	if checkErr != nil {
 		t.Fatal(checkErr)
 	}
+}
+
+// stampOnce stamps a random chunk with st.NewStamper for a new batch, and
+// checks that the stamp is signed by st.Owner.
+func stampOnce(st *node.Stamping) (*postage.Stamp, error) {
+	const depth, bucketDepth = 17, 16
+	batchID := testingc.GenerateTestRandomChunk().Address().Bytes()
+	issuer := postage.NewStampIssuer("test", "", batchID, big.NewInt(1), depth, bucketDepth, 1, true)
+	addr := testingc.GenerateTestRandomChunk().Address()
+	stamp, err := st.NewStamper(issuer).Stamp(addr, addr)
+	if err != nil {
+		return nil, fmt.Errorf("stamp: %w", err)
+	}
+	if err := stamp.Valid(addr, st.Owner.Bytes(), depth, bucketDepth, true); err != nil {
+		return nil, fmt.Errorf("stamp not signed by the node's owner: %w", err)
+	}
+	return stamp, nil
 }

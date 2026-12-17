@@ -1037,10 +1037,12 @@ func NewBee(
 	b.AccessControl = &AccessControl{Controller: accesscontrol, Publisher: publicKey}
 
 	b.Stamping = &Stamping{
-		Issuers:    post,
-		Stamps:     stamperStore,
-		Batches:    batchStore,
-		Signer:     signer,
+		Issuers: post,
+		Batches: batchStore,
+		Owner:   overlayEthAddress,
+		NewStamper: func(issuer *postage.StampIssuer) postage.Stamper {
+			return postage.NewStamper(stamperStore, issuer, signer)
+		},
 		BlockTime:  o.BlockTime,
 		SyncStatus: syncStatusFn,
 	}
