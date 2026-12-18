@@ -1034,11 +1034,11 @@ func NewBee(
 	actLogic := accesscontrol.NewLogic(session)
 	accesscontrol := accesscontrol.NewController(actLogic)
 	b.accesscontrolCloser = accesscontrol
-	b.AccessControl = &AccessControl{Controller: accesscontrol, Publisher: publicKey}
+	b.AccessControl = &AccessControl{AccessController: accessController{c: accesscontrol}, Publisher: publicKey}
 
 	b.Stamping = &Stamping{
-		Issuers: post,
-		Batches: batchStore,
+		Issuers: stampIssuers{s: post},
+		Batches: batchReader{s: batchStore},
 		Owner:   overlayEthAddress,
 		NewStamper: func(issuer *postage.StampIssuer) postage.Stamper {
 			return postage.NewStamper(stamperStore, issuer, signer)

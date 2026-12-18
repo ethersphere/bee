@@ -28,9 +28,9 @@ import (
 type Stamping struct {
 	// Issuers holds the stamp issuers of the batches this node owns: their
 	// bucket counters and whether a batch is usable.
-	Issuers postage.Service
+	Issuers StampIssuers
 	// Batches is the node's view of all batches on chain.
-	Batches postage.Storer
+	Batches BatchReader
 	// Owner is the node's Ethereum address: it owns the node's batches and
 	// signs their stamps.
 	Owner common.Address
@@ -49,6 +49,55 @@ type Stamping struct {
 	// ultra-light node): no batches, and bee's postage routes answer 403.
 	Contract *PostageContract
 }
+
+// StampIssuers is the node's stamp issuers as Stamping hands them out: to
+// list them, stamp with them and label them. The node adds batches to them,
+// follows the chain's batch events and closes them.
+type StampIssuers interface {
+	StampIssuers() []*postage.StampIssuer
+	GetStampIssuer(batchID []byte) (*postage.StampIssuer, func() error, error)
+	IssuerUsable(*postage.StampIssuer) bool
+	UpdateIssuerLabel(batchID []byte, label string) error
+}
+
+// BatchReader reads the node's batch store. The node's postage sync writes
+// it.
+type BatchReader interface {
+	Get(id []byte) (*postage.Batch, error)
+	Exists(id []byte) (bool, error)
+	Iterate(func(*postage.Batch) (bool, error)) error
+	GetChainState() *postage.ChainState
+}
+
+// stampIssuers and batchReader hand out a service's methods but not the
+// service, so a program can't reach the rest of it (Close, Add, Save).
+type stampIssuers struct{ s postage.Service }
+
+func (i stampIssuers) StampIssuers() []*postage.StampIssuer { return i.s.StampIssuers() }
+
+func (i stampIssuers) GetStampIssuer(batchID []byte) (*postage.StampIssuer, func() error, error) {
+	return i.s.GetStampIssuer(batchID)
+}
+
+func (i stampIssuers) IssuerUsable(issuer *postage.StampIssuer) bool {
+	return i.s.IssuerUsable(issuer)
+}
+
+func (i stampIssuers) UpdateIssuerLabel(batchID []byte, label string) error {
+	return i.s.UpdateIssuerLabel(batchID, label)
+}
+
+type batchReader struct{ s postage.Storer }
+
+func (b batchReader) Get(id []byte) (*postage.Batch, error) { return b.s.Get(id) }
+
+func (b batchReader) Exists(id []byte) (bool, error) { return b.s.Exists(id) }
+
+func (b batchReader) Iterate(fn func(*postage.Batch) (bool, error)) error {
+	return b.s.Iterate(fn)
+}
+
+func (b batchReader) GetChainState() *postage.ChainState { return b.s.GetChainState() }
 
 // PostageContract is the node's postage contract client, for programs that
 // buy and change the node's batches.

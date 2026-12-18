@@ -7,6 +7,7 @@ package cmd_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"io"
@@ -219,17 +220,22 @@ func startArgs(t *testing.T, verbosity string) cmd.Option {
 }
 
 // TestWithOpenStamping checks that the node opens its stamping state with
-// the given opener, and that node.Stamping holds the very store and stamp
-// issuers it returned; without a chain there is no postage contract.
+// the given opener, and that node.Stamping reaches the store and stamp
+// issuers it returned through narrow types that can't close or write them;
+// without a chain there is no postage contract.
 func TestWithOpenStamping(t *testing.T) {
 	var (
-		opened   bool
-		stamps   storage.Store
-		issuers  postage.Service
-		got      *node.Stamping
-		stamped  int
-		stampErr error
-		stopErr  = errors.New("stop")
+		opened      bool
+		stamps      storage.Store
+		issuers     postage.Service
+		got         *node.Stamping
+		stamped     int
+		labelErr    error
+		batchesErr  error
+		usable      bool
+		openedBatch = testingc.GenerateTestRandomChunk().Address().Bytes()
+		stampErr    error
+		stopErr     = errors.New("stop")
 	)
 	c, err := cmd.NewCommand(
 		cmd.WithHomeDir(homeDir),
@@ -239,6 +245,9 @@ func TestWithOpenStamping(t *testing.T) {
 			opened = true
 			var err error
 			stamps, issuers, err = node.OpenStamping(p)
+			if err == nil {
+				err = issuers.Add(postage.NewStampIssuer("opened", "", openedBatch, big.NewInt(1), 17, 16, 1, true))
+			}
 			return stamps, issuers, err
 		}),
 		cmd.WithPostNodeStart(func(_ context.Context, b *node.Bee, _ *viper.Viper) error {
@@ -247,6 +256,18 @@ func TestWithOpenStamping(t *testing.T) {
 			if _, stampErr = stampOnce(b.Stamping); stampErr == nil {
 				stamped, stampErr = stamps.Count(&postage.StampItem{})
 			}
+			// The other methods reach the opener's issuers and the node's
+			// batch store (empty without a chain).
+			labelErr = b.Stamping.Issuers.UpdateIssuerLabel(openedBatch, "relabeled")
+			// Without a chain the batch isn't usable, so GetStampIssuer
+			// refuses it: that refusal shows the call reaches the issuers.
+			if _, _, err := b.Stamping.Issuers.GetStampIssuer(openedBatch); err == nil {
+				labelErr = errors.New("GetStampIssuer gave an issuer for a batch with no chain")
+			}
+			for _, issuer := range b.Stamping.Issuers.StampIssuers() {
+				usable = usable || b.Stamping.Issuers.IssuerUsable(issuer)
+			}
+			batchesErr = checkBatchReader(b.Stamping.Batches)
 			return stopErr
 		}),
 	)
@@ -268,8 +289,36 @@ func TestWithOpenStamping(t *testing.T) {
 	if got == nil {
 		t.Fatal("node.Stamping not set")
 	}
-	if got.Issuers != issuers {
-		t.Fatal("node.Stamping does not hold the state the opener returned")
+	if got.Issuers == nil || !slices.ContainsFunc(got.Issuers.StampIssuers(), func(i *postage.StampIssuer) bool {
+		return bytes.Equal(i.ID(), openedBatch)
+	}) {
+		t.Fatal("node.Stamping.Issuers does not hold the issuers the opener returned")
+	}
+	if labelErr != nil {
+		t.Fatalf("label through node.Stamping.Issuers: %v", labelErr)
+	}
+	if i := slices.IndexFunc(issuers.StampIssuers(), func(i *postage.StampIssuer) bool {
+		return bytes.Equal(i.ID(), openedBatch) && i.Label() == "relabeled"
+	}); i < 0 {
+		t.Fatal("the label set through node.Stamping is not in the opener's issuers")
+	}
+	if usable {
+		t.Error("node.Stamping.Issuers calls a batch with no chain usable")
+	}
+	if batchesErr != nil {
+		t.Error(batchesErr)
+	}
+	// What the node hands out can't be closed or written to: the node owns it.
+	if _, ok := got.Issuers.(io.Closer); ok {
+		t.Error("node.Stamping.Issuers can be closed")
+	}
+	if _, ok := got.Issuers.(interface {
+		Add(*postage.StampIssuer) error
+	}); ok {
+		t.Error("node.Stamping.Issuers can add issuers")
+	}
+	if _, ok := got.Batches.(interface{ Save(*postage.Batch) error }); ok {
+		t.Error("node.Stamping.Batches can save batches")
 	}
 	if got.Contract != nil {
 		t.Fatalf("contract %v: want none without a chain", got.Contract)
@@ -568,8 +617,11 @@ func TestNodeAccessControl(t *testing.T) {
 }
 
 func checkAccessControl(ctx context.Context, b *node.Bee) error {
-	if b.AccessControl == nil || b.AccessControl.Controller == nil {
+	if b.AccessControl == nil || b.AccessControl.AccessController == nil {
 		return errors.New("node.AccessControl not set")
+	}
+	if _, ok := b.AccessControl.AccessController.(io.Closer); ok {
+		return errors.New("node.AccessControl hands out a controller that can be closed")
 	}
 	if b.AccessControl.Publisher == nil {
 		return errors.New("access control publisher not set")
@@ -599,6 +651,29 @@ func checkAccessControl(ctx context.Context, b *node.Bee) error {
 	}
 	if !got.Equal(ref) {
 		return fmt.Errorf("decrypted %s, want %s", got, ref)
+	}
+
+	// The grantee list: add one, read it back.
+	granteeKey, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		return err
+	}
+	// The list is stored encrypted, as bee's API stores it.
+	gls := loadsave.New(st.ChunkStore(), st.Cache(), func() pipeline.Interface {
+		return builder.NewPipelineBuilder(ctx, st.Cache(), true, redundancy.NONE)
+	}, redundancy.DefaultDownloadLevel)
+	// Only the encrypted list reference is needed.
+	//nolint:dogsled
+	_, encryptedList, _, _, err := b.AccessControl.UpdateHandler(ctx, ls, gls, swarm.ZeroAddress, swarm.ZeroAddress, b.AccessControl.Publisher, []*ecdsa.PublicKey{&granteeKey.PublicKey}, nil)
+	if err != nil {
+		return fmt.Errorf("update grantees: %w", err)
+	}
+	grantees, err := b.AccessControl.Get(ctx, gls, b.AccessControl.Publisher, encryptedList)
+	if err != nil {
+		return fmt.Errorf("get grantees: %w", err)
+	}
+	if len(grantees) != 1 || !grantees[0].Equal(&granteeKey.PublicKey) {
+		return fmt.Errorf("grantees %v, want the one added", grantees)
 	}
 	return nil
 }
@@ -790,4 +865,31 @@ func stampOnce(st *node.Stamping) (*postage.Stamp, error) {
 		return nil, fmt.Errorf("stamp not signed by the node's owner: %w", err)
 	}
 	return stamp, nil
+}
+
+// checkBatchReader checks node.Stamping.Batches on a node without a chain:
+// no batches, and a chain state.
+func checkBatchReader(b node.BatchReader) error {
+	id := testingc.GenerateTestRandomChunk().Address().Bytes()
+	exists, err := b.Exists(id)
+	if err != nil {
+		return fmt.Errorf("exists: %w", err)
+	}
+	if exists {
+		return errors.New("exists: a batch with no chain")
+	}
+	if _, err := b.Get(id); err == nil {
+		return errors.New("get: a batch with no chain")
+	}
+	n := 0
+	if err := b.Iterate(func(*postage.Batch) (bool, error) { n++; return false, nil }); err != nil {
+		return fmt.Errorf("iterate: %w", err)
+	}
+	if n != 0 {
+		return fmt.Errorf("iterate: %d batches, want none", n)
+	}
+	if b.GetChainState() == nil {
+		return errors.New("no chain state")
+	}
+	return nil
 }
