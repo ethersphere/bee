@@ -160,11 +160,18 @@ func TestChunkSyncing(t *testing.T) {
 		errC := make(chan error, 1)
 		pusherSvc.AddFeed(newFeed)
 
-		newFeed <- &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		op := &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		newFeed <- op
 
 		err := <-errC
 		if err != nil {
 			t.Fatalf("unexpected error on push %v", err)
+		}
+		if op.Receipt == nil || !op.Receipt.Address.Equal(chunk.Address()) {
+			t.Fatalf("got receipt %+v, want the storer's receipt for %s", op.Receipt, chunk.Address())
+		}
+		if op.Stored {
+			t.Fatal("pushed chunk reported as stored by the node")
 		}
 	})
 }
@@ -210,7 +217,8 @@ func TestChunkStored(t *testing.T) {
 		errC := make(chan error, 1)
 		pusherSvc.AddFeed(newFeed)
 
-		newFeed <- &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		op := &pusher.Op{Chunk: chunk, Err: errC, Direct: true}
+		newFeed <- op
 
 		err := <-errC
 		if err != nil {
@@ -218,6 +226,9 @@ func TestChunkStored(t *testing.T) {
 		}
 		if ch, found := storer.storedChunks[chunk.Address().ByteString()]; !found || !ch.Equal(chunk) {
 			t.Fatalf("chunk not found in the store")
+		}
+		if !op.Stored || op.Receipt != nil {
+			t.Fatalf("got stored %t receipt %+v, want stored by the node without a receipt", op.Stored, op.Receipt)
 		}
 	})
 }
@@ -578,6 +589,62 @@ func TestInvalidChunkDoesNotBlockPusher(t *testing.T) {
 	}
 	if !storer.isReported(invalid, storage.ChunkCouldNotSync) {
 		t.Fatal("invalid chunk was not reported as could-not-sync")
+	}
+}
+
+// TestDirectChunkInFlight checks that a direct op for a chunk already being
+// pushed with the same batch is not pushed again and is marked InFlight, and
+// that the op being pushed gets its receipt.
+func TestDirectChunkInFlight(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+	var pushed atomic.Int32
+	syncer := pushsyncmock.New(func(ctx context.Context, chunk swarm.Chunk) (*pushsync.Receipt, error) {
+		pushed.Add(1)
+		<-release
+		return receiptFor(t, chunk)
+	})
+	storer := &mockStorer{chunks: make(chan swarm.Chunk)}
+	svc := createPusher(t, storer, syncer, defaultMockBatchStore, defaultRetryCount)
+	feed := make(chan *pusher.Op)
+	svc.AddFeed(feed)
+
+	ch := testingc.GenerateTestRandomChunk()
+	first := &pusher.Op{Chunk: ch, Err: make(chan error, 1), Direct: true}
+	feed <- first
+	if err := spinlock.Wait(spinTimeout, func() bool { return pushed.Load() == 1 }); err != nil {
+		t.Fatal("first push did not start")
+	}
+
+	second := &pusher.Op{Chunk: ch, Err: make(chan error, 1), Direct: true}
+	feed <- second
+	select {
+	case err := <-second.Err:
+		if err != nil {
+			t.Fatalf("second: %v", err)
+		}
+	case <-time.After(spinTimeout):
+		t.Fatal("second op got no answer")
+	}
+	if !second.InFlight || second.Receipt != nil || second.Stored {
+		t.Fatalf("second: got InFlight %t, Receipt %v, Stored %t, want only InFlight", second.InFlight, second.Receipt, second.Stored)
+	}
+
+	close(release)
+	select {
+	case err := <-first.Err:
+		if err != nil {
+			t.Fatalf("first: %v", err)
+		}
+	case <-time.After(spinTimeout):
+		t.Fatal("first op got no answer")
+	}
+	if first.InFlight || first.Receipt == nil {
+		t.Fatalf("first: got InFlight %t, Receipt %v, want a receipt", first.InFlight, first.Receipt)
+	}
+	if n := pushed.Load(); n != 1 {
+		t.Fatalf("pushsync calls: got %d, want 1", n)
 	}
 }
 

@@ -90,6 +90,10 @@ func (c *command) initStartCmd() (err error) {
 			// while bee node is being constructed.
 			respC := buildBeeNodeAsync(ctx, c, cmd, logger, nodeMode)
 			var beeNode atomic.Value
+			// hookErr is the error of the post node start hook, returned once
+			// the node has shut down, so that the process exits non-zero. It
+			// is atomic because a Windows service runs start in a goroutine.
+			var hookErr atomic.Pointer[error]
 
 			p := &program{
 				start: func() {
@@ -101,6 +105,15 @@ func (c *command) initStartCmd() (err error) {
 							return
 						}
 						beeNode.Store(resp.bee)
+
+						if c.postNodeStart != nil {
+							if err := c.postNodeStart(ctx, resp.bee, c.config); err != nil {
+								err = fmt.Errorf("post node start hook: %w", err)
+								hookErr.Store(&err)
+								cancel()
+								return
+							}
+						}
 					case <-ctx.Done():
 						return
 					}
@@ -130,6 +143,11 @@ func (c *command) initStartCmd() (err error) {
 					go func(beeNode *node.Bee) {
 						defer close(done)
 
+						if c.preNodeShutdown != nil {
+							if err := c.preNodeShutdown(); err != nil {
+								logger.Error(err, "pre node shutdown hook failed")
+							}
+						}
 						if err := beeNode.Shutdown(); err != nil {
 							logger.Error(err, "shutdown failed")
 						}
@@ -165,6 +183,9 @@ func (c *command) initStartCmd() (err error) {
 				p.stop()
 			}
 
+			if err := hookErr.Load(); err != nil {
+				return *err
+			}
 			return nil
 		},
 		PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -379,6 +400,7 @@ func buildBeeNode(ctx context.Context, c *command, cmd *cobra.Command, logger lo
 		WarmupTime:                    c.config.GetDuration(optionWarmUpTime),
 		WelcomeMessage:                c.config.GetString(optionWelcomeMessage),
 		WhitelistedWithdrawalAddress:  c.config.GetStringSlice(optionNameWhitelistedWithdrawalAddress),
+		OpenStamping:                  c.openStamping,
 	})
 
 	return b, err
