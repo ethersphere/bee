@@ -1023,7 +1023,28 @@ func (s *Service) getStamper(batchID []byte) (postage.Stamper, func() error, err
 		return nil, nil, errBatchUnusable
 	}
 
-	return postage.NewStamper(s.stamperStore, issuer, s.signer), save, nil
+	return s.nodeStamper(postage.NewStamper(s.stamperStore, issuer, s.signer)), save, nil
+}
+
+// nodeStamper returns stamper, which stamps with the node's key, logging
+// the first chunk it stamps. A program that embeds the node and stamps
+// uploads itself looks for this line to find requests that still reach
+// bee's stamping.
+func (s *Service) nodeStamper(stamper postage.Stamper) postage.Stamper {
+	return &loggingStamper{Stamper: stamper, logger: s.logger}
+}
+
+type loggingStamper struct {
+	postage.Stamper
+	logger log.Logger
+	once   sync.Once
+}
+
+func (l *loggingStamper) Stamp(addr, idAddr swarm.Address) (*postage.Stamp, error) {
+	l.once.Do(func() {
+		l.logger.Debug("api stamping with the node key", "batch_id", hex.EncodeToString(l.BatchId()))
+	})
+	return l.Stamper.Stamp(addr, idAddr)
 }
 
 func (s *Service) newStamperPutter(ctx context.Context, opts putterOptions) (storer.PutterSession, error) {
