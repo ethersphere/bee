@@ -101,7 +101,7 @@ func (s *Service) pssPostHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Error(nil, "send payload failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(w, "pss send failed")
 		}
