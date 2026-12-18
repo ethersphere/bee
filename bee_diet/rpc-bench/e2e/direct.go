@@ -99,13 +99,14 @@ func (s *directSvc) Execute(n int, seed uint64) (child.RunResult, error) {
 	}
 	ctx := context.Background()
 	before := harness.TakeSnapshot()
-	lats, elapsed, err := harness.Run(n, s.workers, func(w, i int) error {
+	lats, elapsed, err := RunWorkload(n, s.workers, func(w, i int) error {
 		return s.one(ctx, w, seed, uint64(i))
 	})
 	after := harness.TakeSnapshot()
 	runtime.KeepAlive(s.head)
 	res := child.RunResult{
 		P50Ns:     lats.Quantile(0.50).Nanoseconds(),
+		P95Ns:     lats.Quantile(0.95).Nanoseconds(),
 		P99Ns:     lats.Quantile(0.99).Nanoseconds(),
 		P999Ns:    lats.Quantile(0.999).Nanoseconds(),
 		ElapsedNs: elapsed.Nanoseconds(),

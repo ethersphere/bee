@@ -29,6 +29,20 @@ type Latencies struct {
 // per-op latencies and the total wall time. It does not depend on testing.B,
 // so a child process can use it for the in-process baseline.
 func Run(n, concurrency int, op func(worker, i int) error) (Latencies, time.Duration, error) {
+	return RunAtRate(n, concurrency, 0, op)
+}
+
+// RunAtRate schedules n arrivals at rate operations/second. A zero rate
+// preserves the original closed-loop benchmark: latency is service time only.
+// A positive rate schedules index i at start+i/rate. Latency then runs from
+// that scheduled arrival through completion, so it includes worker backlog
+// and timer delay. An error stops further starts. An index already claimed
+// but not yet started is abandoned, not executed twice and not left running
+// after the failure.
+func RunAtRate(n, concurrency, rate int, op func(worker, i int) error) (Latencies, time.Duration, error) {
+	if rate < 0 {
+		return Latencies{}, 0, fmt.Errorf("negative arrival rate: %d", rate)
+	}
 	if concurrency < 1 {
 		concurrency = 1
 	}
@@ -64,7 +78,27 @@ func Run(n, concurrency int, op func(worker, i int) error) (Latencies, time.Dura
 				if i >= n {
 					return
 				}
-				t0 := time.Now()
+				var t0 time.Time
+				if rate > 0 {
+					t0 = scheduledArrival(start, i, rate)
+					for {
+						if failed.Load() {
+							return
+						}
+						delay := time.Until(t0)
+						if delay <= 0 {
+							break
+						}
+						time.Sleep(delay)
+					}
+					// The index was claimed before the wait. Do not start it
+					// after another worker has already failed.
+					if failed.Load() {
+						return
+					}
+				} else {
+					t0 = time.Now()
+				}
 				if err := op(w, i); err != nil {
 					if failed.CompareAndSwap(false, true) {
 						errMu.Lock()
@@ -89,6 +123,12 @@ func Run(n, concurrency int, op func(worker, i int) error) (Latencies, time.Dura
 		samples = append(samples, b...)
 	}
 	return Latencies{samples: samples}, elapsed, errVal
+}
+
+// scheduledArrival is start plus i/rate seconds. The split avoids overflowing
+// time.Duration on a large index.
+func scheduledArrival(start time.Time, i, rate int) time.Time {
+	return start.Add(time.Duration(i/rate)*time.Second + time.Duration(i%rate)*time.Second/time.Duration(rate))
 }
 
 // RunOps wraps Run for benchmarks. The timer covers only Run.
@@ -155,6 +195,7 @@ type Snapshot struct {
 	GCCPUSeconds     float64       `json:"gc_cpu_seconds"`
 	TotalCPUSeconds  float64       `json:"total_cpu_seconds"`
 	GCPauses         FloatHist     `json:"gc_pauses"`
+	LiveHeapBytes    uint64        `json:"live_heap_bytes"`
 }
 
 // FloatHist is a copy of a runtime/metrics float histogram.
@@ -223,8 +264,17 @@ type Delta struct {
 	GCCPUSeconds     float64       `json:"gc_cpu_seconds"`
 	TotalCPUSeconds  float64       `json:"total_cpu_seconds"`
 	GCPauses         FloatHist     `json:"gc_pauses"`
+	LiveHeapBytes    uint64        `json:"live_heap_bytes"`
 }
 
+// metricNames are read in this order by TakeSnapshot.
+// /cpu/classes/total:cpu-seconds is GOMAXPROCS integrated over wall time and,
+// in Go 1.26, is copied from the last GC stop-the-world snapshot
+// (runtime.cpuStatsAggregate leaves the live accumulate call disabled).
+// /cpu/classes/gc/total:cpu-seconds is that same snapshot. Their ratio is a
+// share of Go's CPU-class accounting, not a share of getrusage process CPU.
+// Both can stay unchanged between GC cycles. /gc/heap/live:bytes is the heap
+// marked live by the previous GC, not bytes allocated during the window.
 var metricNames = []string{
 	"/gc/heap/allocs:bytes",
 	"/gc/heap/allocs:objects",
@@ -232,6 +282,7 @@ var metricNames = []string{
 	"/cpu/classes/gc/total:cpu-seconds",
 	"/cpu/classes/total:cpu-seconds",
 	"/sched/pauses/total/gc:seconds",
+	"/gc/heap/live:bytes",
 }
 
 // TakeSnapshot reads the current process counters.
@@ -268,6 +319,9 @@ func TakeSnapshot() Snapshot {
 	if samples[5].Value.Kind() == metrics.KindFloat64Histogram {
 		s.GCPauses = copyHist(samples[5].Value.Float64Histogram())
 	}
+	if samples[6].Value.Kind() == metrics.KindUint64 {
+		s.LiveHeapBytes = samples[6].Value.Uint64()
+	}
 	return s
 }
 
@@ -283,6 +337,7 @@ func (s Snapshot) Sub(before Snapshot) Delta {
 		GCCPUSeconds:     s.GCCPUSeconds - before.GCCPUSeconds,
 		TotalCPUSeconds:  s.TotalCPUSeconds - before.TotalCPUSeconds,
 		GCPauses:         s.GCPauses.sub(before.GCPauses),
+		LiveHeapBytes:    s.LiveHeapBytes,
 	}
 }
 

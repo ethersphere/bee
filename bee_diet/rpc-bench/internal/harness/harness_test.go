@@ -88,3 +88,30 @@ func TestFloatHistQuantile(t *testing.T) {
 		t.Fatalf("empty %v", g)
 	}
 }
+
+func TestPauseHistogramDeltaUsesNewSamplesOnly(t *testing.T) {
+	before := harness.Snapshot{
+		GCPauses: harness.FloatHist{
+			Buckets: []float64{math.Inf(-1), 1e-4, 2e-4, math.Inf(1)},
+			Counts:  []uint64{1, 2, 3},
+		},
+		LiveHeapBytes: 100,
+	}
+	after := harness.Snapshot{
+		GCPauses: harness.FloatHist{
+			Buckets: []float64{math.Inf(-1), 1e-4, 2e-4, math.Inf(1)},
+			Counts:  []uint64{1, 4, 3},
+		},
+		LiveHeapBytes: 250,
+	}
+	d := after.Sub(before)
+	if d.LiveHeapBytes != 250 {
+		t.Fatalf("live heap %d, want the later reading", d.LiveHeapBytes)
+	}
+	if len(d.GCPauses.Counts) != 3 || d.GCPauses.Counts[0] != 0 || d.GCPauses.Counts[1] != 2 || d.GCPauses.Counts[2] != 0 {
+		t.Fatalf("delta counts %v, want only the two new samples", d.GCPauses.Counts)
+	}
+	if g := d.GCPauses.Quantile(0.50); g != 2e-4 {
+		t.Fatalf("p50 %v, want the upper edge of the new samples", g)
+	}
+}

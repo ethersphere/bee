@@ -92,8 +92,9 @@ func benchDirect(b *testing.B, dir string, ballast int, op string, workers, n in
 	if err != nil {
 		b.Fatal(err)
 	}
-	reportRun(b, n, time.Duration(res.ElapsedNs), res.P50Ns, res.P99Ns, res.P999Ns, warmed)
+	reportRun(b, n, time.Duration(res.ElapsedNs), res.P50Ns, res.P95Ns, res.P99Ns, res.P999Ns, warmed)
 	reportServerOnly(b, n, res.After.Sub(res.Before))
+	reportGCDetail(b, "srv-", n, time.Duration(res.ElapsedNs), res.After.Sub(res.Before))
 }
 
 func benchRPC(b *testing.B, spec benchSpec, dir string, ballast int, op string, workers, n int) {
@@ -112,7 +113,7 @@ func benchRPC(b *testing.B, spec benchSpec, dir string, ballast int, op string, 
 		b.Fatal(err)
 	}
 	b.ResetTimer()
-	lats, elapsed, err := harness.Run(n, workers, func(w, i int) error {
+	lats, elapsed, err := e2e.RunWorkload(n, workers, func(w, i int) error {
 		return oneRPC(context.Background(), sess.Call(), op, w, seed, uint64(i), &bufs[w])
 	})
 	b.StopTimer()
@@ -124,15 +125,36 @@ func benchRPC(b *testing.B, spec benchSpec, dir string, ballast int, op string, 
 	if err != nil {
 		b.Fatal(err)
 	}
-	reportRun(b, n, elapsed, lats.Quantile(0.50).Nanoseconds(), lats.Quantile(0.99).Nanoseconds(), lats.Quantile(0.999).Nanoseconds(), warmed)
+	reportRun(b, n, elapsed, lats.Quantile(0.50).Nanoseconds(), lats.Quantile(0.95).Nanoseconds(), lats.Quantile(0.99).Nanoseconds(), lats.Quantile(0.999).Nanoseconds(), warmed)
 	client := clientAfter.Sub(clientBefore)
 	server := serverAfter.Sub(serverBefore)
 	harness.ReportProcessMetrics(b, n, client, &server)
 	reportGCExtra(b, server)
+	reportGCDetail(b, "srv-", n, elapsed, server)
+	reportGCDetail(b, "cli-", n, elapsed, client)
+}
+
+func fixedWarmup(b *testing.B) int {
+	b.Helper()
+	s := os.Getenv("BENCH_GC_WARMUP")
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		b.Fatalf("invalid BENCH_GC_WARMUP %q", s)
+	}
+	return n
 }
 
 func warmDirect(b *testing.B, d *e2e.Direct) int {
 	b.Helper()
+	if n := fixedWarmup(b); n > 0 {
+		if _, err := d.Run(n, uint64(warmupSeed)); err != nil {
+			b.Fatal(err)
+		}
+		return n
+	}
 	n := warmupMin
 	seed := uint64(warmupSeed)
 	for {
@@ -153,6 +175,14 @@ func warmDirect(b *testing.B, d *e2e.Direct) int {
 
 func warmRPC(b *testing.B, sess *e2e.Session, op string, bufs []opBuf) int {
 	b.Helper()
+	if n := fixedWarmup(b); n > 0 {
+		if _, _, err := e2e.RunWorkload(n, len(bufs), func(w, i int) error {
+			return oneRPC(context.Background(), sess.Call(), op, w, uint64(warmupSeed), uint64(i), &bufs[w])
+		}); err != nil {
+			b.Fatal(err)
+		}
+		return n
+	}
 	n := warmupMin
 	seed := uint64(warmupSeed)
 	ctx := context.Background()
@@ -161,7 +191,7 @@ func warmRPC(b *testing.B, sess *e2e.Session, op string, bufs []opBuf) int {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if _, _, err := harness.Run(n, len(bufs), func(w, i int) error {
+		if _, _, err := e2e.RunWorkload(n, len(bufs), func(w, i int) error {
 			return oneRPC(ctx, sess.Call(), op, w, seed, uint64(i), &bufs[w])
 		}); err != nil {
 			b.Fatal(err)
@@ -181,10 +211,20 @@ func warmRPC(b *testing.B, sess *e2e.Session, op string, bufs []opBuf) int {
 	}
 }
 
-func reportRun(b *testing.B, n int, elapsed time.Duration, p50, p99, p999 int64, warmed int) {
+func reportRun(b *testing.B, n int, elapsed time.Duration, p50, p95, p99, p999 int64, warmed int) {
 	b.Helper()
 	b.ReportMetric(float64(n), "run-ops")
 	b.ReportMetric(float64(warmed), "warmup-ops")
+	if os.Getenv("BENCH_GC_RATE") != "" {
+		rate, err := e2e.ArrivalRate()
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(rate), "target-ops/s")
+		b.ReportMetric(elapsed.Seconds(), "run-seconds")
+		// p95 is part of the rate-limited report. Closed-loop lines stay as they were.
+		b.ReportMetric(float64(p95), "p95-ns")
+	}
 	if n > 0 && elapsed > 0 {
 		b.ReportMetric(float64(elapsed.Nanoseconds())/float64(n), "run-ns/op")
 	}
@@ -214,6 +254,40 @@ func reportGCExtra(b *testing.B, d harness.Delta) {
 	b.Helper()
 	b.ReportMetric(float64(d.GCCycles), "srv-gc-cycles")
 	b.ReportMetric(d.GCPauses.Quantile(0.99)*1e9, "srv-gc-p99-ns")
+}
+
+// reportGCDetail adds rate-limited GC metrics. Names already reported by
+// reportGCExtra (srv-gc-cycles, srv-gc-p99-ns) are not repeated: ReportMetric
+// panics on a duplicate. GCCPUSeconds is a Go CPU-class total frozen at GC
+// stop-the-world snapshots, not a share of getrusage process CPU.
+// elapsed is the workload wall time. For RPC the server snapshots also cover
+// the control-channel round trip around that interval.
+func reportGCDetail(b *testing.B, prefix string, n int, elapsed time.Duration, d harness.Delta) {
+	b.Helper()
+	if os.Getenv("BENCH_GC_RATE") == "" || n <= 0 || elapsed <= 0 {
+		return
+	}
+	seconds := elapsed.Seconds()
+	if prefix != "srv-" {
+		b.ReportMetric(float64(d.GCCycles), prefix+"gc-cycles")
+	}
+	b.ReportMetric(float64(d.GCCycles)*60/seconds, prefix+"gc/min")
+	b.ReportMetric(float64(d.HeapAllocBytes)/seconds/1048576, prefix+"alloc-MiB/s")
+	b.ReportMetric(d.GCCPUSeconds, prefix+"gc-cpu-s")
+	b.ReportMetric(d.GCCPUSeconds*1e6/float64(n), prefix+"gc-cpu-us/op")
+	b.ReportMetric(d.TotalCPUSeconds, prefix+"runtime-capacity-s")
+	b.ReportMetric(float64(d.LiveHeapBytes)/1048576, prefix+"live-heap-MiB")
+	var pauses uint64
+	for _, c := range d.GCPauses.Counts {
+		pauses += c
+	}
+	b.ReportMetric(float64(pauses), prefix+"gc-pause-count")
+	if pauses > 0 {
+		b.ReportMetric(d.GCPauses.Quantile(.50)*1e9, prefix+"gc-pause-p50-ns")
+		if prefix != "srv-" {
+			b.ReportMetric(d.GCPauses.Quantile(.99)*1e9, prefix+"gc-p99-ns")
+		}
+	}
 }
 
 func newBufs(workers int) []opBuf {

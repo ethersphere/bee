@@ -179,6 +179,7 @@ type Executor interface {
 // reduced to quantiles so the command stream does not carry every sample.
 type RunResult struct {
 	P50Ns     int64            `json:"p50_ns"`
+	P95Ns     int64            `json:"p95_ns"`
 	P99Ns     int64            `json:"p99_ns"`
 	P999Ns    int64            `json:"p999_ns"`
 	ElapsedNs int64            `json:"elapsed_ns"`
