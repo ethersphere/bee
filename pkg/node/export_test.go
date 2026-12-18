@@ -24,8 +24,8 @@ var (
 	ChooseSnapshotSource  = chooseSnapshotSource
 )
 
-// RPCTestDeps are the dependencies of the RPC service in tests.
-type RPCTestDeps struct {
+// ChunksTestDeps are the dependencies of the chunk service in tests.
+type ChunksTestDeps struct {
 	Download func(cache bool) storage.Getter
 	Push     func(ctx context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error)
 	Batches  interface {
@@ -46,9 +46,9 @@ func (f rpcPushFunc) DirectUploadChunk(ctx context.Context, ch swarm.Chunk) (sto
 	return f(ctx, ch)
 }
 
-// NewTestRPCService builds the RPC service from test dependencies.
-func NewTestRPCService(d RPCTestDeps) RPCService {
-	return newRPCService(d.Download, rpcPushFunc(d.Push), d.Batches, rpcSelf{
+// NewTestChunks builds the chunk service from test dependencies.
+func NewTestChunks(d ChunksTestDeps) Chunks {
+	return newChunks(d.Download, rpcPushFunc(d.Push), d.Batches, rpcSelf{
 		signer:    d.Signer,
 		nonce:     d.Nonce,
 		networkID: d.NetworkID,

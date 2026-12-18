@@ -83,10 +83,10 @@ func newE2ENode(t *testing.T, batchStore *batchstoremock.BatchStore, topo topolo
 	return n
 }
 
-// rpc returns the node's RPC service over its storer, as NewBee builds it,
+// rpc returns the node's chunk service over its storer, as NewBee builds it,
 // checking stamps against batches.
-func (n *e2eNode) rpc(batches batchMap) node.RPCService {
-	return node.NewTestRPCService(node.RPCTestDeps{
+func (n *e2eNode) rpc(batches batchMap) node.Chunks {
+	return node.NewTestChunks(node.ChunksTestDeps{
 		Download:  n.db.Download,
 		Push:      n.db.DirectUploadChunk,
 		Batches:   batches,
@@ -97,13 +97,13 @@ func (n *e2eNode) rpc(batches batchMap) node.RPCService {
 	})
 }
 
-// TestRPCServiceEndToEnd is the SWIP's first test case: a validly stamped
+// TestChunksEndToEnd is the SWIP's first test case: a validly stamped
 // CAC and SOC are put with a receipt, also when the node itself is the
 // storer, and Get returns them unchanged. The chunk goes through bee's real
-// upload path: the RPC service, the storer's direct upload, the pusher,
+// upload path: the chunk service, the storer's direct upload, the pusher,
 // pushsync to the storer and its reserve, and comes back through the
 // netstore and retrieval.
-func TestRPCServiceEndToEnd(t *testing.T) {
+func TestChunksEndToEnd(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)

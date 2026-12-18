@@ -15,7 +15,7 @@ import (
 // Stewardship is the node's check of whether content can be retrieved from
 // the network, for embedding programs that serve GET /stewardship
 // themselves. It asks the network only, never the local store, which
-// RPCService.Get reads first.
+// Chunks.Get reads first.
 type Stewardship interface {
 	// IsRetrievable reports whether every chunk under root can be retrieved
 	// from the network.

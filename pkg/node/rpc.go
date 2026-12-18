@@ -23,13 +23,13 @@ import (
 	"resenje.org/singleflight"
 )
 
-// RPCService is the node's in-process service for programs that embed it,
-// such as the envelope. They receive it through Bee.RPCService after the node
+// Chunks is the node's in-process service for programs that embed it,
+// such as the envelope. They receive it through Bee.Chunks after the node
 // has started and call it directly, without going over the HTTP API.
 //
 // The chunk methods follow the Chunk RPC SWIP: Get and Put, an upload
 // receipt, and errors that carry a ChunkErrorCode.
-type RPCService interface {
+type Chunks interface {
 	// Get returns the chunk with the given address, from the local store or,
 	// if it isn't there, from the network. A chunk fetched from the network
 	// is kept in the local cache, as bee does by default. The SWIP leaves
@@ -151,7 +151,7 @@ type rpcSelf struct {
 	radius    func() uint8
 }
 
-type rpcService struct {
+type chunkService struct {
 	download rpcGetter
 	pusher   rpcPusher
 	batches  rpcBatches
@@ -167,15 +167,15 @@ type rpcService struct {
 	pushes singleflight.Group[string, storer.DirectUploadResult]
 }
 
-var _ RPCService = (*rpcService)(nil)
+var _ Chunks = (*chunkService)(nil)
 
-func newRPCService(download rpcGetter, pusher rpcPusher, batches rpcBatches, self rpcSelf, synced func() (bool, error)) *rpcService {
-	return &rpcService{download: download, pusher: pusher, batches: batches, self: self, synced: synced}
+func newChunks(download rpcGetter, pusher rpcPusher, batches rpcBatches, self rpcSelf, synced func() (bool, error)) *chunkService {
+	return &chunkService{download: download, pusher: pusher, batches: batches, self: self, synced: synced}
 }
 
 // syncing reports whether the node's postage sync is still running, or
 // failed, so its batch store may still miss batches.
-func (r *rpcService) syncing() bool {
+func (r *chunkService) syncing() bool {
 	if r.synced == nil {
 		return false
 	}
@@ -183,7 +183,7 @@ func (r *rpcService) syncing() bool {
 	return !done || err != nil
 }
 
-func (r *rpcService) Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, error) {
+func (r *chunkService) Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, error) {
 	if !addr.IsValidNonEmpty() {
 		return nil, &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: ErrChunkInvalidAddress}
 	}
@@ -194,7 +194,7 @@ func (r *rpcService) Get(ctx context.Context, addr swarm.Address) (swarm.Chunk, 
 	return ch, nil
 }
 
-func (r *rpcService) Put(ctx context.Context, addr swarm.Address, data, stampBytes []byte) (*UploadReceipt, error) {
+func (r *chunkService) Put(ctx context.Context, addr swarm.Address, data, stampBytes []byte) (*UploadReceipt, error) {
 	invalid := func(err error) error {
 		return &ChunkError{Address: addr, Code: ChunkErrorInvalid, Err: err}
 	}
@@ -301,7 +301,7 @@ func chunkFor(addr swarm.Address, data []byte) (swarm.Chunk, error) {
 
 // receipt turns a storer's receipt into an UploadReceipt, recovering the
 // storer's overlay from the signature.
-func (r *rpcService) receipt(rc *pushsync.Receipt) (*UploadReceipt, error) {
+func (r *chunkService) receipt(rc *pushsync.Receipt) (*UploadReceipt, error) {
 	pub, err := crypto.Recover(rc.Signature, rc.Address.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("recover receipt signer: %w", err)
@@ -339,7 +339,7 @@ func (s rpcSelf) check(overlay swarm.Address) error {
 
 // selfReceipt signs a receipt for a chunk the node stored itself, as a
 // pushsync storer signs one, so callers verify both the same way.
-func (r *rpcService) selfReceipt(addr swarm.Address) (*UploadReceipt, error) {
+func (r *chunkService) selfReceipt(addr swarm.Address) (*UploadReceipt, error) {
 	sig, err := r.self.signer.Sign(addr.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("sign receipt: %w", err)

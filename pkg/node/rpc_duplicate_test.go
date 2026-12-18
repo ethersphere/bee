@@ -26,12 +26,12 @@ import (
 	topologymock "github.com/ethersphere/bee/v2/pkg/topology/mock"
 )
 
-// TestRPCServicePutSameChunk puts the same chunk with the same batch while a
+// TestChunksPutSameChunk puts the same chunk with the same batch while a
 // push of it is running, as an upload with repeated content does: every Put
 // must get the storer's receipt. The chunk goes through bee's real storer and
 // pusher, which push a chunk and batch only once at a time; pushsync is slow,
 // so the pushes overlap.
-func TestRPCServicePutSameChunk(t *testing.T) {
+func TestChunksPutSameChunk(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -42,9 +42,9 @@ func TestRPCServicePutSameChunk(t *testing.T) {
 	storerNonce := make([]byte, 32)
 	storerOverlay := overlayOf(t, storerSigner, storerNonce)
 
-	// newNode returns the node's storer, its RPC service, and a count of the
+	// newNode returns the node's storer, its chunk service, and a count of the
 	// chunks pushsync has sent.
-	newNode := func(t *testing.T) (*storer.DB, node.RPCService, *atomic.Int32) {
+	newNode := func(t *testing.T) (*storer.DB, node.Chunks, *atomic.Int32) {
 		t.Helper()
 
 		db, err := storer.New(t.Context(), "", &storer.Options{
@@ -76,7 +76,7 @@ func TestRPCServicePutSameChunk(t *testing.T) {
 		p.AddFeed(db.PusherFeed())
 		t.Cleanup(func() { _ = p.Close() })
 
-		svc := node.NewTestRPCService(node.RPCTestDeps{
+		svc := node.NewTestChunks(node.ChunksTestDeps{
 			Batches:   batches,
 			Push:      db.DirectUploadChunk,
 			NetworkID: rpcTestNetworkID,
@@ -84,7 +84,7 @@ func TestRPCServicePutSameChunk(t *testing.T) {
 		return db, svc, &pushes
 	}
 
-	put := func(svc node.RPCService, ch swarm.Chunk, stamp []byte, errs chan<- error) {
+	put := func(svc node.Chunks, ch swarm.Chunk, stamp []byte, errs chan<- error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		receipt, err := svc.Put(ctx, ch.Address(), ch.Data(), stamp)

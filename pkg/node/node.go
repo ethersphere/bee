@@ -105,9 +105,9 @@ type Bee struct {
 	// then the pusher holds pushes back and push sync refuses them, as
 	// bee's PSS send does. It is set once NewBee returns.
 	Stabilized func() bool
-	// RPCService is the node's in-process service for embedding programs.
+	// Chunks is the node's in-process service for embedding programs.
 	// It is set once NewBee returns.
-	RPCService RPCService
+	Chunks Chunks
 	// Stamping is the node's stamping state for embedding programs that
 	// stamp chunks themselves. It is set once NewBee returns.
 	Stamping *Stamping
@@ -993,7 +993,7 @@ func NewBee(
 	}
 	b.localstoreCloser = localStore
 
-	// The postage sync status, for bee's API, the RPC service and programs
+	// The postage sync status, for bee's API, the chunk service and programs
 	// that use b.Stamping.
 	var (
 		syncErr    atomic.Value
@@ -1018,7 +1018,7 @@ func NewBee(
 		return nil, err
 	}
 	b.Overlay = swarmAddress
-	b.RPCService = newRPCService(localStore.Download, localStore, batchStore, self, syncStatusFn)
+	b.Chunks = newChunks(localStore.Download, localStore, batchStore, self, syncStatusFn)
 	b.Uploads = localStore
 	b.Pinning = pinning{db: localStore}
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }

@@ -455,7 +455,7 @@ func TestWithOpenStampingNil(t *testing.T) {
 // TestNodeUploads checks that node.Bee.Uploads is the node's own upload
 // store: a chunk put in a session under a new tag is counted in that tag
 // (pushing it is the pusher's job, later), an unknown tag is not found, and
-// the chunk is in the store the node's RPC service reads from; the tag is
+// the chunk is in the store the node's chunk service reads from; the tag is
 // listed and can be deleted, as bee's tag API needs.
 func TestNodeUploads(t *testing.T) {
 	stopErr := errors.New("stop")
@@ -509,9 +509,9 @@ func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	if got.Split != 1 || !got.Address.Equal(ch.Address()) {
 		return fmt.Errorf("tag split %d, root %s: want one chunk split, root %s", got.Split, got.Address, ch.Address())
 	}
-	read, err := b.RPCService.Get(ctx, ch.Address())
+	read, err := b.Chunks.Get(ctx, ch.Address())
 	if err != nil {
-		return fmt.Errorf("read back through the rpc service: %w", err)
+		return fmt.Errorf("read back through the chunk service: %w", err)
 	}
 	if !bytes.Equal(read.Data(), ch.Data()) {
 		return errors.New("read back other data")
@@ -577,7 +577,7 @@ func checkStewardship(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	if err := session.Done(ch.Address()); err != nil {
 		return fmt.Errorf("done: %w", err)
 	}
-	if _, err := b.RPCService.Get(ctx, ch.Address()); err != nil {
+	if _, err := b.Chunks.Get(ctx, ch.Address()); err != nil {
 		return fmt.Errorf("the chunk is not in the local store: %w", err)
 	}
 	ok, err := b.Stewardship.IsRetrievable(ctx, ch.Address(), redundancy.NONE)
@@ -754,9 +754,9 @@ func checkPinning(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	if got := check(swarm.ZeroAddress); len(got) != 2 || !slices.ContainsFunc(got, same) {
 		return fmt.Errorf("check of all pins: %v, want %v among them", got, want)
 	}
-	read, err := b.RPCService.Get(ctx, root)
+	read, err := b.Chunks.Get(ctx, root)
 	if err != nil {
-		return fmt.Errorf("read back through the rpc service: %w", err)
+		return fmt.Errorf("read back through the chunk service: %w", err)
 	}
 	if !bytes.Equal(read.Data(), ch.Data()) {
 		return errors.New("read back other data")

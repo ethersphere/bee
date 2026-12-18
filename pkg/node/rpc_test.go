@@ -37,7 +37,7 @@ import (
 
 const rpcTestNetworkID = 10
 
-func TestRPCServiceGet(t *testing.T) {
+func TestChunksGet(t *testing.T) {
 	t.Parallel()
 
 	store := inmemchunkstore.New()
@@ -47,7 +47,7 @@ func TestRPCServiceGet(t *testing.T) {
 	}
 
 	caches := make(chan bool, 1)
-	svc := node.NewTestRPCService(node.RPCTestDeps{
+	svc := node.NewTestChunks(node.ChunksTestDeps{
 		Download: func(cache bool) storage.Getter {
 			caches <- cache
 			return store
@@ -77,10 +77,10 @@ func TestRPCServiceGet(t *testing.T) {
 	assertChunkError(t, err, swarm.ZeroAddress, node.ChunkErrorInvalid)
 }
 
-func TestRPCServiceGetNoPeer(t *testing.T) {
+func TestChunksGetNoPeer(t *testing.T) {
 	t.Parallel()
 
-	svc := node.NewTestRPCService(node.RPCTestDeps{
+	svc := node.NewTestChunks(node.ChunksTestDeps{
 		Download: func(bool) storage.Getter {
 			return storage.GetterFunc(func(context.Context, swarm.Address) (swarm.Chunk, error) {
 				return nil, topology.ErrNotFound
@@ -92,7 +92,7 @@ func TestRPCServiceGetNoPeer(t *testing.T) {
 	assertChunkError(t, err, addr, node.ChunkErrorUnavailable)
 }
 
-func TestRPCServicePut(t *testing.T) {
+func TestChunksPut(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -130,7 +130,7 @@ func TestRPCServicePut(t *testing.T) {
 			stamp := presignedStamp(t, owner, batch, addr, 0)
 
 			var pushed swarm.Chunk
-			svc := node.NewTestRPCService(node.RPCTestDeps{
+			svc := node.NewTestChunks(node.ChunksTestDeps{
 				Batches: batches,
 				Push: func(_ context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error) {
 					pushed = ch
@@ -178,7 +178,7 @@ func TestRPCServicePut(t *testing.T) {
 	}
 }
 
-func TestRPCServicePutInvalid(t *testing.T) {
+func TestChunksPutInvalid(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -209,7 +209,7 @@ func TestRPCServicePutInvalid(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			svc := node.NewTestRPCService(node.RPCTestDeps{
+			svc := node.NewTestChunks(node.ChunksTestDeps{
 				Batches: batches,
 				Push: func(context.Context, swarm.Chunk) (storer.DirectUploadResult, error) {
 					t.Error("invalid chunk was pushed")
@@ -223,7 +223,7 @@ func TestRPCServicePutInvalid(t *testing.T) {
 	}
 }
 
-func TestRPCServicePutPushErrors(t *testing.T) {
+func TestChunksPutPushErrors(t *testing.T) {
 	t.Parallel()
 
 	owner := newTestSigner(t)
@@ -253,7 +253,7 @@ func TestRPCServicePutPushErrors(t *testing.T) {
 			t.Parallel()
 
 			batches := maps.Clone(batches)
-			svc := node.NewTestRPCService(node.RPCTestDeps{
+			svc := node.NewTestChunks(node.ChunksTestDeps{
 				Batches: batches,
 				Push: func(context.Context, swarm.Chunk) (storer.DirectUploadResult, error) {
 					if tc.batchGone {
@@ -367,13 +367,13 @@ func presignedStamp(tb testing.TB, signer crypto.Signer, batch *postage.Batch, a
 	return stamp
 }
 
-// TestRPCServicePutReceiptOutsideRadius checks the SWIP's third test
+// TestChunksPutReceiptOutsideRadius checks the SWIP's third test
 // case through the node's own storer and pusher, with only push sync faked:
 // a put whose receipts come from outside the storage radius fails with
 // UNAVAILABLE once the pusher's retries are spent, and so does one that no
 // node in the neighborhood takes. A put that gets one shallow receipt and
 // then one from the neighborhood succeeds.
-func TestRPCServicePutReceiptOutsideRadius(t *testing.T) {
+func TestChunksPutReceiptOutsideRadius(t *testing.T) {
 	t.Parallel()
 
 	const retries = 3
@@ -454,7 +454,7 @@ func TestRPCServicePutReceiptOutsideRadius(t *testing.T) {
 			p.AddFeed(db.PusherFeed())
 			t.Cleanup(func() { _ = p.Close() })
 
-			svc := node.NewTestRPCService(node.RPCTestDeps{
+			svc := node.NewTestChunks(node.ChunksTestDeps{
 				Batches:   batches,
 				Push:      db.DirectUploadChunk,
 				NetworkID: rpcTestNetworkID,
@@ -487,11 +487,11 @@ func TestRPCServicePutReceiptOutsideRadius(t *testing.T) {
 	}
 }
 
-// TestRPCServicePutBatchUsable checks that Put pushes only with a
+// TestChunksPutBatchUsable checks that Put pushes only with a
 // batch bee would stamp with itself: one at least 10 blocks old, so the
 // network has seen it, and not expired. Any other is INVALID and nothing is
 // pushed.
-func TestRPCServicePutBatchUsable(t *testing.T) {
+func TestChunksPutBatchUsable(t *testing.T) {
 	t.Parallel()
 
 	const head = 1000
@@ -521,7 +521,7 @@ func TestRPCServicePutBatchUsable(t *testing.T) {
 				testingpostage.WithStart(tc.start),
 				testingpostage.WithValue(tc.value),
 			)
-			svc := node.NewTestRPCService(node.RPCTestDeps{
+			svc := node.NewTestChunks(node.ChunksTestDeps{
 				Batches: chainBatches{batchMap{string(batch.ID): batch}, cs},
 				Push: func(context.Context, swarm.Chunk) (storer.DirectUploadResult, error) {
 					if !tc.usable {
@@ -568,12 +568,12 @@ type chainDisabled struct{ batchMap }
 
 func (chainDisabled) Get([]byte) (*postage.Batch, error) { return nil, postage.ErrChainDisabled }
 
-// TestRPCServicePutPostageSync checks that while the node's postage sync is
+// TestChunksPutPostageSync checks that while the node's postage sync is
 // still running, or failed, a batch the node doesn't know or thinks too new
 // is UNAVAILABLE (it may be real once the sync is over), as the SWIP says,
 // and nothing is pushed. Once synced it is INVALID, and so is an expired
 // batch, or any batch on a node without a chain backend, synced or not.
-func TestRPCServicePutPostageSync(t *testing.T) {
+func TestChunksPutPostageSync(t *testing.T) {
 	t.Parallel()
 
 	const head = 1000
@@ -591,7 +591,7 @@ func TestRPCServicePutPostageSync(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		batches node.RPCTestDeps
+		batches node.ChunksTestDeps
 		batch   *postage.Batch
 		synced  func() (bool, error)
 		want    node.ChunkErrorCode
@@ -602,7 +602,7 @@ func TestRPCServicePutPostageSync(t *testing.T) {
 		{name: "too new, syncing", batch: tooNew, synced: syncing, want: node.ChunkErrorUnavailable},
 		{name: "too new, synced", batch: tooNew, synced: synced, want: node.ChunkErrorInvalid},
 		{name: "expired, syncing", batch: expired, synced: syncing, want: node.ChunkErrorInvalid},
-		{name: "no chain backend, syncing", batches: node.RPCTestDeps{Batches: chainDisabled{}}, batch: unknown, synced: syncing, want: node.ChunkErrorInvalid},
+		{name: "no chain backend, syncing", batches: node.ChunksTestDeps{Batches: chainDisabled{}}, batch: unknown, synced: syncing, want: node.ChunkErrorInvalid},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -618,7 +618,7 @@ func TestRPCServicePutPostageSync(t *testing.T) {
 				t.Error("chunk was pushed")
 				return storer.DirectUploadResult{}, nil
 			}
-			_, err := node.NewTestRPCService(deps).Put(t.Context(), ch.Address(), ch.Data(), presignedStamp(t, owner, tc.batch, ch.Address(), 0))
+			_, err := node.NewTestChunks(deps).Put(t.Context(), ch.Address(), ch.Data(), presignedStamp(t, owner, tc.batch, ch.Address(), 0))
 			assertChunkError(t, err, ch.Address(), tc.want)
 			if notSynced := errors.Is(err, node.ErrPostageNotSynced); notSynced != (tc.want == node.ChunkErrorUnavailable) {
 				t.Fatalf("got %v; want ErrPostageNotSynced only with UNAVAILABLE", err)

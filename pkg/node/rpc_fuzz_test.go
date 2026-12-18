@@ -18,13 +18,13 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 )
 
-// FuzzRPCServicePut fuzzes RPCService.Put, which parses an address, chunk
+// FuzzChunksPut fuzzes Chunks.Put, which parses an address, chunk
 // data and a serialized stamp from an embedding program, and from the
 // network once the SWIP's binding serves it. Put must not panic; a rejected
 // put is a *node.ChunkError for the address and pushes nothing; an accepted
 // one pushed exactly the chunk it was given, with a stamp signed by the
 // batch owner for that address, and its receipt names the address.
-func FuzzRPCServicePut(f *testing.F) {
+func FuzzChunksPut(f *testing.F) {
 	owner := newTestSigner(f)
 	batch := testingpostage.MustNewBatch(testingpostage.WithOwner(ethAddress(f, owner)))
 	batches := batchMap{string(batch.ID): batch}
@@ -49,7 +49,7 @@ func FuzzRPCServicePut(f *testing.F) {
 	f.Fuzz(func(t *testing.T, addrBytes, data, stampBytes []byte) {
 		addr := swarm.NewAddress(addrBytes)
 		var pushed swarm.Chunk
-		svc := node.NewTestRPCService(node.RPCTestDeps{
+		svc := node.NewTestChunks(node.ChunksTestDeps{
 			Batches: batches,
 			Push: func(_ context.Context, ch swarm.Chunk) (storer.DirectUploadResult, error) {
 				pushed = ch
