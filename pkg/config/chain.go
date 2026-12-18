@@ -22,8 +22,8 @@ import (
 const testnetRedistributionV095Round = 81023
 
 // mainnetRedistributionV095Round is the round at which mainnet switches to the
-// v0.9.5 redistribution contract. It starts at block 50157416, expected
-// around 2027-01-05 01:13 UTC.
+// v0.9.5 redistribution contract. Moved into the past (was 329983) so nodes
+// switch as soon as they upgrade.
 const mainnetRedistributionV095Round = 327969
 
 // ContractVersion describes a contract address and ABI that become active
