@@ -382,19 +382,24 @@ func testNetStore(t *testing.T, newStorer func(r retrieval.Interface) (*storer.D
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The caller gives up once the chunk was submitted again, so
+				// the test doesn't depend on how fast the runner is; the
+				// timeout only stops a hang.
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
 				var submits atomic.Int32
 				go func() {
 					for op := range lstore.PusherFeed() {
-						submits.Add(1)
+						if submits.Add(1) == 2 {
+							cancel()
+						}
 						op.InFlight = true
 						op.Err <- nil
 					}
 				}()
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				defer cancel()
 				got, err := lstore.DirectUploadChunk(ctx, chunktesting.GenerateTestRandomChunk())
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("got %+v, %v, want %v", got, err, context.DeadlineExceeded)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("got %+v, %v, want %v", got, err, context.Canceled)
 				}
 				if n := submits.Load(); n < 2 {
 					t.Fatalf("submitted %d times, want the chunk submitted again", n)
