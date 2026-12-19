@@ -31,6 +31,10 @@ Mount password file local file system by adding
 
 to bee volumes inside `docker-compose.yml`
 
+The HTTP API is published only on `127.0.0.1:1633` of the host. To change the host address or port set `API_ADDR`, for example `API_ADDR=1633` to publish it on all interfaces. The API has no authentication, so do not expose it to untrusted networks.
+
+Options that take a list, like `BEE_BOOTNODE` or `BEE_STATIC_NODES`, are separated by spaces.
+
 Start it with
 
 ```bash

@@ -5,8 +5,10 @@
 
 ## allow to advertise private CIDRs to the public network and to dial peers at private addresses, including DNS names that resolve to them (default false)
 # BEE_ALLOW_PRIVATE_CIDRS=false
-## HTTP API listen address (default 127.0.0.1:1633)
-# BEE_API_ADDR=127.0.0.1:1633
+## HTTP API listen address inside the container; must be in the :port form, docker-compose.yml also uses it as the container port (default :1633)
+# BEE_API_ADDR=:1633
+## host address and port the HTTP API is published on; use 1633 to publish on all interfaces (default 127.0.0.1:1633)
+# API_ADDR=127.0.0.1:1633
 ## autotls certificate authority endpoint (default from bee --help)
 # BEE_AUTOTLS_CA_ENDPOINT=
 ## autotls domain (default from bee --help)
@@ -27,8 +29,8 @@
 # BEE_BLOCKCHAIN_RPC_KEEPALIVE=30s
 ## blockchain rpc TLS handshake timeout (default 10s)
 # BEE_BLOCKCHAIN_RPC_TLS_TIMEOUT=10s
-## initial nodes to connect to (default [/dnsaddr/mainnet.ethswarm.org])
-# BEE_BOOTNODE=[/dnsaddr/mainnet.ethswarm.org]
+## initial nodes to connect to, separated by spaces (default /dnsaddr/mainnet.ethswarm.org)
+# BEE_BOOTNODE=/dnsaddr/mainnet.ethswarm.org
 ## cause the node to always accept incoming connections (deprecated: use BEE_NODE_MODE=bootnode) (default false)
 # BEE_BOOTNODE_MODE=false
 ## enable the bps broker (requires full node)
@@ -41,10 +43,12 @@
 # BEE_CACHE_RETRIEVAL=true
 ## enable chequebook (default true)
 # BEE_CHEQUEBOOK_ENABLE=true
+## minimum chequebook token balance required for verification, in token small units (default 110000000000000000, 11 BZZ)
+# BEE_CHEQUEBOOK_MIN_BALANCE=110000000000000000
 ## reject full-node hive/handshake records that carry no chequebook address
 # BEE_CHEQUEBOOK_VERIFICATION=false
-## origins with CORS headers enabled (default [])
-# BEE_CORS_ALLOWED_ORIGINS=[]
+## origins with CORS headers enabled, separated by spaces (default empty)
+# BEE_CORS_ALLOWED_ORIGINS=
 ## data directory (default /home/bee/.bee in container)
 # BEE_DATA_DIR=/home/bee/.bee
 ## size of block cache of the database in bytes (default 33554432)
@@ -59,8 +63,10 @@
 # BEE_FEE_HISTORY_BLOCK_COUNT=100
 ## cause the node to start in full mode (deprecated: use BEE_NODE_MODE=full) (default false)
 # BEE_FULL_NODE=false
-## gas limit fallback when estimation fails for contract transactions (default 500000)
-# BEE_GAS_LIMIT_FALLBACK=500000
+## gas limit fallback when estimation fails for contract transactions (default 900000)
+# BEE_GAS_LIMIT_FALLBACK=900000
+## limit of possible connected light nodes (default 100)
+# BEE_LIGHT_NODE_LIMIT=100
 ## triggers connect to main net bootnodes (default true)
 # BEE_MAINNET=true
 ## minimum gas tip cap in wei for transactions, 0 means use suggested gas tip cap (default 0)
@@ -95,10 +101,14 @@
 # BEE_PAYMENT_THRESHOLD=13500000
 ## excess debt above payment threshold in percentages where you disconnect from your peer (default 25)
 # BEE_PAYMENT_TOLERANCE_PERCENT=25
+## path inside the container to a postage batch snapshot (NDJSON, optionally gzip-compressed); overrides the embedded snapshot (default empty)
+# BEE_POSTAGE_SNAPSHOT_FILE=
 ## postage stamp contract address (default empty)
 # BEE_POSTAGE_STAMP_ADDRESS=
 ## postage stamp contract start block number (default 0)
 # BEE_POSTAGE_STAMP_START_BLOCK=0
+## maximum number of blocks per eth_getLogs request when syncing postage contract events (default 1000)
+# BEE_POSTAGE_SYNC_BLOCK_RANGE=1000
 ## enable pprof mutex profile (default false)
 # BEE_PPROF_MUTEX=false
 ## enable pprof block profile (default false)
@@ -111,16 +121,16 @@
 # BEE_REDISTRIBUTION_GAME_FEE_PRIORITY=
 ## reserve capacity doubling (default 0)
 # BEE_RESERVE_CAPACITY_DOUBLING=0
-## ENS compatible API endpoint for a TLD and with Universal Resolver address, can be repeated, format [tld:][contract-addr@]url. Default contract is the ENS Universal Resolver, not the registry (default [])
-# BEE_RESOLVER_OPTIONS=[]
+## ENS compatible API endpoint for a TLD and with Universal Resolver address, multiple values are separated by spaces, format [tld:][contract-addr@]url. Default contract is the ENS Universal Resolver, not the registry (default empty)
+# BEE_RESOLVER_OPTIONS=
 ## forces the node to resync postage contract data (default false)
 # BEE_RESYNC=false
 ## skip postage snapshot (default false)
 # BEE_SKIP_POSTAGE_SNAPSHOT=false
 ## staking contract address (default empty)
 # BEE_STAKING_ADDRESS=
-## protect nodes from getting kicked out on bootnode (default [])
-# BEE_STATIC_NODES=[]
+## protect nodes from getting kicked out on bootnode, separated by spaces (default empty)
+# BEE_STATIC_NODES=
 ## lru memory caching capacity in number of statestore entries (default 100000)
 # BEE_STATESTORE_CACHE_CAPACITY=100000
 ## enable storage incentives feature (default true)
@@ -139,16 +149,22 @@
 # BEE_TRANSACTION_FEE_PRIORITY_MIN=low
 ## maximum Fee-Priority header on API requests (low, market, aggressive); does not apply to redistribution (default aggressive)
 # BEE_TRANSACTION_FEE_PRIORITY_MAX=aggressive
+## path inside the container to a PEM-encoded CA bundle used to verify the OTLP collector certificate; ignored when BEE_TRACING_INSECURE=true (default empty)
+# BEE_TRACING_CA_FILE=
 ## enable tracing (default false)
 # BEE_TRACING_ENABLE=false
-## endpoint to send tracing data (default 127.0.0.1:6831)
-# BEE_TRACING_ENDPOINT=127.0.0.1:6831
-## host to send tracing data (default empty)
-# BEE_TRACING_HOST=
-## port to send tracing data (default empty)
-# BEE_TRACING_PORT=
+## OTLP collector endpoint to send tracing data (host:port); default port is 4318 for http, 4317 for grpc (default 127.0.0.1:4318)
+# BEE_TRACING_ENDPOINT=127.0.0.1:4318
+## disable TLS for the OTLP exporter, useful for a local collector (default false)
+# BEE_TRACING_INSECURE=false
+## OTLP exporter transport: http or grpc (default http)
+# BEE_TRACING_PROTOCOL=http
+## head-based sampling ratio in [0,1]; 0 samples nothing, 1 samples everything (default 1.0)
+# BEE_TRACING_SAMPLING_RATIO=1.0
 ## service name identifier for tracing (default bee)
 # BEE_TRACING_SERVICE_NAME=bee
+## SIMD BMT hashing opt-in flag, only available on linux amd64 (default false)
+# BEE_USE_SIMD_HASHING=false
 ## log verbosity level 0=silent, 1=error, 2=warn, 3=info, 4=debug, 5=trace (default info)
 # BEE_VERBOSITY=info
 ## add caller file:line to log lines, development only (default false)
@@ -157,5 +173,5 @@
 # BEE_WARMUP_TIME=5m
 ## send a welcome message string during handshakes (default empty)
 # BEE_WELCOME_MESSAGE=
-## withdrawal target addresses (default [])
-# BEE_WITHDRAWAL_ADDRESSES_WHITELIST=[]
+## withdrawal target addresses, separated by spaces (default empty)
+# BEE_WITHDRAWAL_ADDRESSES_WHITELIST=
