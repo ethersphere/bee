@@ -117,6 +117,11 @@ type Bee struct {
 	// Pinning is the node's pin store, for embedding programs that serve
 	// the pin API. It is set once NewBee returns.
 	Pinning Pinning
+	// Cache puts chunks in the node's cache, for embedding programs that
+	// read content as bee's API does: redundancy recovery stores the chunks
+	// it rebuilds there, so a later read finds them instead of recovering
+	// them again. It is set once NewBee returns.
+	Cache storage.Putter
 	// Stewardship is the node's network retrievability check, for embedding
 	// programs that serve GET /stewardship. It is set once NewBee returns.
 	Stewardship Stewardship
@@ -1021,6 +1026,7 @@ func NewBee(
 	b.Chunks = newChunks(localStore.Download, localStore, batchStore, self, syncStatusFn)
 	b.Uploads = localStore
 	b.Pinning = pinning{db: localStore}
+	b.Cache = localStore.Cache()
 	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
 	if resetReserve {

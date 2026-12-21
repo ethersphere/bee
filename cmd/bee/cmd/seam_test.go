@@ -615,6 +615,52 @@ func checkUploads(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
 	return nil
 }
 
+// TestNodeCache checks that node.Bee.Cache puts chunks in the node's own
+// store: a chunk put there is read back through the node's chunk service.
+func TestNodeCache(t *testing.T) {
+	stopErr := errors.New("stop")
+	ch := testingc.GenerateTestRandomChunk()
+	var checkErr error
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPostNodeStart(func(ctx context.Context, b *node.Bee, _ *viper.Viper) error {
+			checkErr = checkCache(ctx, b, ch)
+			return stopErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Execute(); !errors.Is(err, stopErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, stopErr)
+	}
+	if checkErr != nil {
+		t.Fatal(checkErr)
+	}
+}
+
+func checkCache(ctx context.Context, b *node.Bee, ch swarm.Chunk) error {
+	if b.Cache == nil {
+		return errors.New("node.Cache not set")
+	}
+	if _, err := b.Chunks.Get(ctx, ch.Address()); err == nil {
+		return errors.New("chunk found before it was cached")
+	}
+	if err := b.Cache.Put(ctx, ch); err != nil {
+		return fmt.Errorf("put: %w", err)
+	}
+	read, err := b.Chunks.Get(ctx, ch.Address())
+	if err != nil {
+		return fmt.Errorf("read back through the chunk service: %w", err)
+	}
+	if !bytes.Equal(read.Data(), ch.Data()) {
+		return errors.New("read back other data")
+	}
+	return nil
+}
+
 // TestNodeStewardship checks that a started node gives embedding programs its
 // retrievability check, and that the check asks the network only: a chunk the
 // node holds itself, with no peers to fetch it from, is not retrievable.
