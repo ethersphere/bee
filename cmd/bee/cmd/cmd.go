@@ -195,6 +195,7 @@ type command struct {
 	isWindowsService bool
 	extraCommands    []*cobra.Command
 	commandFlags     map[string][]func(*pflag.FlagSet)
+	preNodeStart     func(ctx context.Context, cfg *viper.Viper) error
 	postNodeStart    func(ctx context.Context, b *node.Bee, cfg *viper.Viper) error
 	preNodeShutdown  func() error
 	openStamping     node.OpenStampingFunc
@@ -648,6 +649,22 @@ func WithCommandFlags(commandName string, register func(*pflag.FlagSet)) Option 
 			c.commandFlags = make(map[string][]func(*pflag.FlagSet))
 		}
 		c.commandFlags[commandName] = append(c.commandFlags[commandName], register)
+	}
+}
+
+// WithPreNodeStart registers a hook fired before the node is built, with
+// the node's context, which is canceled on shutdown, and the resolved
+// config. Use it for work that must run while the node starts, which can
+// take long (funding the chequebook, syncing postage): for example an API
+// that forwards to bee's, which answers from the start.
+//
+// The hook must return promptly: launch long-running work in a background
+// goroutine bound to ctx. An error stops the start before the node is built.
+// The pre-node-shutdown hook doesn't run for a node that was never built, so
+// work the hook started must also stop when ctx ends.
+func WithPreNodeStart(fn func(ctx context.Context, cfg *viper.Viper) error) Option {
+	return func(c *command) {
+		c.preNodeStart = fn
 	}
 }
 

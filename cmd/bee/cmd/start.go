@@ -85,6 +85,13 @@ func (c *command) initStartCmd() (err error) {
 				}
 			}()
 
+			if c.preNodeStart != nil {
+				if err := c.preNodeStart(ctx, c.config); err != nil {
+					cancel()
+					return fmt.Errorf("pre node start hook: %w", err)
+				}
+			}
+
 			// Building bee node can take up some time (because node.NewBee(...) is compute have function )
 			// Because of this we need to do it in background so that program could be terminated when interrupt signal is received
 			// while bee node is being constructed.

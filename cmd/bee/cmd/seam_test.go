@@ -147,6 +147,89 @@ func TestWithPostNodeStartError(t *testing.T) {
 	}
 }
 
+// TestWithPreNodeStart checks that the pre-start hook runs before the node is
+// built, with the resolved config and a context the node's shutdown cancels.
+func TestWithPreNodeStart(t *testing.T) {
+	var (
+		order     []string
+		hookCtx   context.Context
+		apiAddr   string
+		ctxBefore error
+		hookErr   = errors.New("hook error")
+	)
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPreNodeStart(func(ctx context.Context, cfg *viper.Viper) error {
+			order = append(order, "pre")
+			hookCtx, ctxBefore, apiAddr = ctx, ctx.Err(), cfg.GetString("api-addr")
+			return nil
+		}),
+		cmd.WithOpenStamping(func(p node.StampingParams) (storage.Store, postage.Service, error) {
+			order = append(order, "build")
+			return node.OpenStamping(p)
+		}),
+		// A failing post-start hook stops the node at once.
+		cmd.WithPostNodeStart(func(context.Context, *node.Bee, *viper.Viper) error {
+			order = append(order, "post")
+			return hookErr
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Execute(); !errors.Is(err, hookErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, hookErr)
+	}
+	if want := []string{"pre", "build", "post"}; !slices.Equal(order, want) {
+		t.Fatalf("hooks ran in order %v, want %v", order, want)
+	}
+	if ctxBefore != nil {
+		t.Fatalf("context already done in the hook: %v", ctxBefore)
+	}
+	if apiAddr != "127.0.0.1:0" {
+		t.Fatalf("api-addr in the hook = %q, want the resolved 127.0.0.1:0", apiAddr)
+	}
+	if hookCtx.Err() == nil {
+		t.Fatal("the hook's context is not canceled after the node stopped")
+	}
+}
+
+// TestWithPreNodeStartError checks that a failing pre-start hook stops the
+// start before the node is built, and that its error is returned.
+func TestWithPreNodeStartError(t *testing.T) {
+	hookErr := errors.New("hook error")
+	var built, started bool
+	c, err := cmd.NewCommand(
+		cmd.WithHomeDir(homeDir),
+		startArgs(t, "0"),
+		cmd.WithOutput(io.Discard),
+		cmd.WithPreNodeStart(func(context.Context, *viper.Viper) error {
+			return hookErr
+		}),
+		cmd.WithOpenStamping(func(p node.StampingParams) (storage.Store, postage.Service, error) {
+			built = true
+			return node.OpenStamping(p)
+		}),
+		cmd.WithPostNodeStart(func(context.Context, *node.Bee, *viper.Viper) error {
+			started = true
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Execute(); !errors.Is(err, hookErr) {
+		t.Fatalf("got error %v, want it to wrap %v", err, hookErr)
+	}
+	if built || started {
+		t.Fatalf("node built %v, post-start hook run %v; want neither", built, started)
+	}
+}
+
 // TestWithPreNodeShutdown checks that the pre-shutdown hook runs when a
 // started node stops, also after the post-start hook failed, and before the
 // node closes its stamping state.
