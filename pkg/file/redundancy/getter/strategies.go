@@ -10,13 +10,16 @@ import (
 	"time"
 
 	"github.com/ethersphere/bee/v2/pkg/log"
-	"github.com/ethersphere/bee/v2/pkg/retrieval"
 )
 
 const (
-	DefaultStrategy     = DATA                           // default prefetching strategy
-	DefaultStrict       = false                          // default fallback modes
-	DefaultFetchTimeout = retrieval.RetrieveChunkTimeout // timeout for each chunk retrieval
+	DefaultStrategy = DATA  // default prefetching strategy
+	DefaultStrict   = false // default fallback modes
+	// DefaultFetchTimeout is the timeout for each chunk retrieval. It matches
+	// retrieval.RetrieveChunkTimeout. The getter does not import retrieval:
+	// that package is the node's fetch protocol, and the timeout is the only
+	// value the getter needs from it.
+	DefaultFetchTimeout = 30 * time.Second
 )
 
 type (
