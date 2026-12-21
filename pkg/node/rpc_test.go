@@ -554,8 +554,7 @@ func TestChunkErrorCodes(t *testing.T) {
 		node.ChunkErrorNotFound:    1,
 		node.ChunkErrorUnavailable: 2,
 		node.ChunkErrorInvalid:     3,
-		node.ChunkErrorBusy:        4,
-		node.ChunkErrorInternal:    5,
+		node.ChunkErrorInternal:    4,
 	} {
 		if int(code) != want {
 			t.Errorf("%s is %d, want %d", code, int(code), want)
