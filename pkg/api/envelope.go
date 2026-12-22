@@ -65,7 +65,7 @@ func (s *Service) envelopePostHandler(w http.ResponseWriter, r *http.Request) {
 		logger.Error(nil, "split write all failed")
 		switch {
 		case errors.Is(err, postage.ErrBucketFull):
-			jsonhttp.PaymentRequired(w, "batch is overissued")
+			jsonhttp.PaymentRequired(w, msgBatchOverissued)
 		default:
 			jsonhttp.InternalServerError(w, "stamping failed")
 		}
