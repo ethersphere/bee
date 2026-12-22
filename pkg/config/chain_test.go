@@ -83,6 +83,80 @@ func TestGetByChainIDTokenContractAddress(t *testing.T) {
 	})
 }
 
+func TestGetByNetwork(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		chainID     int64
+		networkID   uint64
+		wantPostage common.Address
+		wantStaking common.Address
+		wantStart   uint64
+		wantFound   bool
+	}{
+		{
+			name:        "light testnet",
+			chainID:     11155111,
+			networkID:   5,
+			wantPostage: common.HexToAddress("0x44598B43216eCe3C0eB0dd8e3006d23B40E0554c"),
+			wantStaking: common.HexToAddress("0xf07F80335f7D2401E8535204CcEF0De9e9e17040"),
+			wantStart:   6852192,
+			wantFound:   true,
+		},
+		{
+			name:        "testnet",
+			chainID:     11155111,
+			networkID:   10,
+			wantPostage: config.Testnet.PostageStampAddress,
+			wantStaking: config.Testnet.StakingVersions[0].Address,
+			wantStart:   config.Testnet.PostageStampStartBlock,
+			wantFound:   true,
+		},
+		{
+			name:        "other network on testnet chain",
+			chainID:     11155111,
+			networkID:   333,
+			wantPostage: config.Testnet.PostageStampAddress,
+			wantStaking: config.Testnet.StakingVersions[0].Address,
+			wantStart:   config.Testnet.PostageStampStartBlock,
+			wantFound:   true,
+		},
+		{
+			name:        "mainnet",
+			chainID:     100,
+			networkID:   1,
+			wantPostage: config.Mainnet.PostageStampAddress,
+			wantStaking: config.Mainnet.StakingVersions[0].Address,
+			wantStart:   config.Mainnet.PostageStampStartBlock,
+			wantFound:   true,
+		},
+		{
+			name:      "light testnet network id on unknown chain",
+			chainID:   -1,
+			networkID: 5,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, found := config.GetByNetwork(tc.chainID, tc.networkID)
+			if found != tc.wantFound {
+				t.Fatalf("got found %t, want %t", found, tc.wantFound)
+			}
+			if cfg.PostageStampAddress != tc.wantPostage {
+				t.Fatalf("got postage address %s, want %s", cfg.PostageStampAddress, tc.wantPostage)
+			}
+			if got := cfg.StakingVersions[0].Address; got != tc.wantStaking {
+				t.Fatalf("got staking address %s, want %s", got, tc.wantStaking)
+			}
+			if cfg.PostageStampStartBlock != tc.wantStart {
+				t.Fatalf("got postage start block %d, want %d", cfg.PostageStampStartBlock, tc.wantStart)
+			}
+		})
+	}
+}
+
 // TestDeriveChequebookBytecodeHash derives the keccak256(eth_getCode) hash for
 // a known-good chequebook deployed by a factory. Run this manually after a
 // factory upgrade to get the new hash for AcceptedChequebookBytecodeHashes.
@@ -157,7 +231,7 @@ func TestValidateContractVersions(t *testing.T) {
 func TestKnownChainContractVersionsValid(t *testing.T) {
 	t.Parallel()
 
-	for name, cfg := range map[string]config.ChainConfig{"mainnet": config.Mainnet, "testnet": config.Testnet} {
+	for name, cfg := range map[string]config.ChainConfig{"mainnet": config.Mainnet, "testnet": config.Testnet, "light testnet": config.LightTestnet} {
 		for list, vs := range map[string][]config.ContractVersion{
 			"staking":        cfg.StakingVersions,
 			"redistribution": cfg.RedistributionVersions,
@@ -201,6 +275,13 @@ func TestRedistributionVersionSchedule(t *testing.T) {
 			want: []version{
 				{address: common.HexToAddress("0x5b718E36F5Ce2F2F7e25A397040436Ce6af3e89e")},
 				{address: common.HexToAddress("0x2a6A4940ceAc3c3ebeae13a819AAcE7EBEC256Ea"), fromRound: 81023},
+			},
+		},
+		{
+			name: "light testnet",
+			vs:   config.LightTestnet.RedistributionVersions,
+			want: []version{
+				{address: common.HexToAddress("0x0c6f0cecbdb46281281cbdd1cf1e886b89d73334")},
 			},
 		},
 	} {
