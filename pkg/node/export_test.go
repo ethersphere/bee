@@ -36,14 +36,17 @@ func (b *Bee) ShutdownClosersByName() map[string]io.Closer {
 	return m
 }
 
+// APIServer is the part of *http.Server that Shutdown uses.
+type APIServer = apiServer
+
 // NewTestBeeWithAPI builds a Bee with only what Shutdown needs and the API
-// server and service closers set, for exercising how Shutdown closes the API.
-func NewTestBeeWithAPI(apiServer, apiService io.Closer) *Bee {
+// server and service set, for exercising how Shutdown closes the API.
+func NewTestBeeWithAPI(server APIServer, service io.Closer) *Bee {
 	return &Bee{
 		logger:           log.Noop,
 		ctxCancel:        func() {},
-		apiCloser:        apiServer,
-		apiServiceCloser: apiService,
+		apiServer:        server,
+		apiServiceCloser: service,
 	}
 }
 

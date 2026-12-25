@@ -90,7 +90,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/sha3"
 	"golang.org/x/net/idna"
-	"golang.org/x/sync/errgroup"
 )
 
 // LoggerName is the tree path name of the logger for this package.
@@ -101,8 +100,7 @@ type Bee struct {
 	p2pService               io.Closer
 	p2pHalter                p2p.Halter
 	ctxCancel                context.CancelFunc
-	apiCloser                io.Closer
-	apiServer                *http.Server
+	apiServer                apiServer
 	apiServiceCloser         io.Closer
 	resolverCloser           io.Closer
 	errorLogWriter           io.Writer
@@ -627,7 +625,6 @@ func NewBee(
 		}()
 
 		b.apiServer = apiServer
-		b.apiCloser = apiServer
 	}
 
 	if chainEnabled {
@@ -1679,25 +1676,20 @@ func (b *Bee) Shutdown() error {
 		}
 	}
 
-	tryClose(b.apiCloser, "api")
-	// Closing the server leaves hijacked websocket connections open; closing
-	// the service tells their handlers to send a close frame and return.
+	// The server's graceful shutdown does not wait for hijacked websocket
+	// connections; closing the service tells their handlers to send a close
+	// frame and return.
 	tryClose(b.apiServiceCloser, "api service")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	var eg errgroup.Group
 	if b.apiServer != nil {
-		eg.Go(func() error {
-			if err := b.apiServer.Shutdown(ctx); err != nil {
-				return fmt.Errorf("api server: %w", err)
-			}
-			return nil
-		})
-	}
-	if err := eg.Wait(); err != nil {
-		mErr = multierror.Append(mErr, err)
+		// Let requests in progress, such as downloads, finish; close the
+		// connections that are still open only when the timeout expires.
+		ctx, cancel := context.WithTimeout(context.Background(), apiShutdownTimeout)
+		if err := b.apiServer.Shutdown(ctx); err != nil {
+			mErr = multierror.Append(mErr, fmt.Errorf("api server: %w", err))
+			tryClose(b.apiServer, "api server")
+		}
+		cancel()
 	}
 
 	var wg sync.WaitGroup
@@ -1754,6 +1746,16 @@ func (b *Bee) Shutdown() error {
 }
 
 var ErrShutdownInProgress = errors.New("shutdown in progress")
+
+// apiShutdownTimeout bounds how long Shutdown waits for API requests in
+// progress to finish.
+const apiShutdownTimeout = 15 * time.Second
+
+// apiServer is the part of *http.Server that Shutdown uses.
+type apiServer interface {
+	Shutdown(ctx context.Context) error
+	Close() error
+}
 
 func isChainEnabled(o *Options, logger log.Logger) bool {
 	if o.NodeMode != FullMode && o.NodeMode != LightMode {
