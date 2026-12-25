@@ -97,6 +97,39 @@ import (
 const LoggerName = "node"
 
 type Bee struct {
+	// Overlay is the node's overlay address, for embedding programs that
+	// need to know a receipt is the node's own. It is set once NewBee
+	// returns.
+	Overlay swarm.Address
+	// Stabilized reports whether the node is past its startup warmup: until
+	// then the pusher holds pushes back and push sync refuses them, as
+	// bee's PSS send does. It is set once NewBee returns.
+	Stabilized func() bool
+	// Chunks is the node's in-process service for embedding programs.
+	// It is set once NewBee returns.
+	Chunks Chunks
+	// Stamping is the node's stamping state for embedding programs that
+	// stamp chunks themselves. It is set once NewBee returns.
+	Stamping *Stamping
+	// Uploads is the node's upload store and tags, for embedding programs
+	// that serve deferred and pinned uploads. It is set once NewBee returns.
+	Uploads Uploads
+	// Pinning is the node's pin store, for embedding programs that serve
+	// the pin API. It is set once NewBee returns.
+	Pinning Pinning
+	// Cache puts chunks in the node's cache, for embedding programs that
+	// read content as bee's API does: redundancy recovery stores the chunks
+	// it rebuilds there, so a later read finds them instead of recovering
+	// them again. It is set once NewBee returns.
+	Cache storage.Putter
+	// Stewardship is the node's network retrievability check, for embedding
+	// programs that serve GET /stewardship. It is set once NewBee returns.
+	Stewardship Stewardship
+	// AccessControl is the node's access control (ACT), for embedding
+	// programs that serve ACT uploads and downloads. It is set once NewBee
+	// returns.
+	AccessControl *AccessControl
+
 	logger                   log.Logger
 	p2pService               io.Closer
 	p2pHalter                p2p.Halter
@@ -155,6 +188,8 @@ func (m NodeMode) IsValid() bool {
 }
 
 type Options struct {
+	// OpenStamping opens the node's stamping state; nil means OpenStamping.
+	OpenStamping                  OpenStampingFunc
 	Addr                          string
 	AllowPrivateCIDRs             bool
 	APIAddr                       string
@@ -566,11 +601,27 @@ func NewBee(
 		}
 	}(probe)
 
-	stamperStore, wasDirty, err := InitStamperStore(logger, o.DataDir, stateStore)
+	openStamping := o.OpenStamping
+	if openStamping == nil {
+		openStamping = OpenStamping
+	}
+	stamperStore, post, err := openStamping(StampingParams{Logger: logger, DataDir: o.DataDir, Batches: batchStore, ChainID: chainID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize stamper store: %w", err)
+		return nil, fmt.Errorf("stamping state: %w", err)
+	}
+	if stamperStore == nil || post == nil {
+		// Close the half that was opened: the node won't.
+		if stamperStore != nil {
+			_ = stamperStore.Close()
+		}
+		if post != nil {
+			_ = post.Close()
+		}
+		return nil, fmt.Errorf("stamping state: %w", ErrNoStampingState)
 	}
 	b.stamperStoreCloser = stamperStore
+	b.postageServiceCloser = post
+	batchStore.SetBatchExpiryHandler(post)
 
 	var apiService *api.Service
 
@@ -745,6 +796,7 @@ func NewBee(
 		return nil, fmt.Errorf("rate stabilizer configuration failed: %w", err)
 	}
 	b.stabilizationDetector = detector
+	b.Stabilized = detector.IsStabilized
 
 	detector.OnMonitoringStart = func(t time.Time) {
 		logger.Info("node warmup check initiated. monitoring activity rate to determine readiness.", "startTime", t)
@@ -828,13 +880,6 @@ func NewBee(
 	// noOpChequebookService returns the zero address — meaning "absent" by
 	// construction, so no conditional is needed here.
 	p2ps.SetChequebookAddress(chequebookService.Address())
-
-	post, err := postage.NewService(logger, stamperStore, batchStore, chainID, wasDirty)
-	if err != nil {
-		return nil, fmt.Errorf("postage service: %w", err)
-	}
-	b.postageServiceCloser = post
-	batchStore.SetBatchExpiryHandler(post)
 
 	var (
 		postageStampContractService postagecontract.Interface
@@ -952,20 +997,9 @@ func NewBee(
 		return nil, fmt.Errorf("localstore: %w", err)
 	}
 	b.localstoreCloser = localStore
-	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
 
-	if resetReserve {
-		logger.Warning("resetting the reserve")
-		err := localStore.ResetReserve(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("reset reserve: %w", err)
-		}
-	}
-
-	actLogic := accesscontrol.NewLogic(session)
-	accesscontrol := accesscontrol.NewController(actLogic)
-	b.accesscontrolCloser = accesscontrol
-
+	// The postage sync status, for bee's API, the chunk service and programs
+	// that use b.Stamping.
 	var (
 		syncErr    atomic.Value
 		syncStatus atomic.Value
@@ -979,6 +1013,53 @@ func NewBee(
 			return isDone, err
 		}
 	)
+	self := rpcSelf{
+		signer:    signer,
+		nonce:     nonce,
+		networkID: networkID,
+		radius:    localStore.StorageRadius,
+	}
+	if err := self.check(swarmAddress); err != nil {
+		return nil, err
+	}
+	b.Overlay = swarmAddress
+	b.Chunks = newChunks(localStore.Download, localStore, batchStore, self, syncStatusFn)
+	b.Uploads = localStore
+	b.Pinning = pinning{db: localStore}
+	b.Cache = localStore.Cache()
+	evictFn = func(id []byte) error { return localStore.EvictBatch(context.Background(), id) }
+
+	if resetReserve {
+		logger.Warning("resetting the reserve")
+		err := localStore.ResetReserve(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reset reserve: %w", err)
+		}
+	}
+
+	actLogic := accesscontrol.NewLogic(session)
+	accesscontrol := accesscontrol.NewController(actLogic)
+	b.accesscontrolCloser = accesscontrol
+	b.AccessControl = &AccessControl{AccessController: accessController{c: accesscontrol}, Publisher: publicKey}
+
+	b.Stamping = &Stamping{
+		Issuers: stampIssuers{s: post},
+		Batches: batchReader{s: batchStore},
+		Owner:   overlayEthAddress,
+		NewStamper: func(issuer *postage.StampIssuer) postage.Stamper {
+			return postage.NewStamper(stamperStore, issuer, signer)
+		},
+		BlockTime:  o.BlockTime,
+		SyncStatus: syncStatusFn,
+	}
+	if chainEnabled {
+		b.Stamping.Contract = &PostageContract{
+			Client:         postageStampContractService,
+			MinFeePriority: minFeePriority,
+			MaxFeePriority: maxFeePriority,
+		}
+	}
+	postageWrites := sharePostageWrites(b.Stamping)
 
 	var batchSnapshot *batchservice.Snapshot
 	snapshotSource, skipReason := chooseSnapshotSource(o.PostageSnapshotFile, o.SkipPostageSnapshot, batchStoreExists, rebuildBatchStore, networkID, beeNodeMode)
@@ -1504,6 +1585,7 @@ func NewBee(
 
 	feedFactory := factory.New(localStore.Download(true))
 	steward := steward.New(localStore, retrieval, localStore.Cache())
+	b.Stewardship = steward
 
 	extraOpts := api.ExtraOptions{
 		Pingpong:        pingPong,
@@ -1523,6 +1605,7 @@ func NewBee(
 		Post:            post,
 		AccessControl:   accesscontrol,
 		PostageContract: postageStampContractService,
+		PostageWrites:   postageWrites,
 		Staking:         stakingContract,
 		Steward:         steward,
 		SyncStatus:      syncStatusFn,

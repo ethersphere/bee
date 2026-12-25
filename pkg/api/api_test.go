@@ -74,6 +74,7 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/transaction/backendmock"
 	transactionmock "github.com/ethersphere/bee/v2/pkg/transaction/mock"
 	"github.com/ethersphere/bee/v2/pkg/util/testutil"
+	"golang.org/x/sync/semaphore"
 )
 
 var (
@@ -111,6 +112,7 @@ type testServerOptions struct {
 	Feeds              feeds.Factory
 	CORSAllowedOrigins []string
 	PostageContract    postagecontract.Interface
+	PostageWrites      *semaphore.Weighted
 	StakingContract    staking.Contract
 	Post               postage.Service
 	AccessControl      accesscontrol.Controller
@@ -228,6 +230,7 @@ func newTestServer(t *testing.T, o testServerOptions) (*http.Client, *websocket.
 		Staking:         o.StakingContract,
 		NodeStatus:      o.NodeStatus,
 		PinIntegrity:    o.PinIntegrity,
+		PostageWrites:   o.PostageWrites,
 	}
 
 	// By default bee mode is set to full mode.
