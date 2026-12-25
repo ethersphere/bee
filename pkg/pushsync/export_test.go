@@ -29,6 +29,11 @@ func (ps *PushSync) CheckReceipt(receipt *pb.Receipt) error {
 	return err
 }
 
+// Tolerated exposes the rule for tolerated shallow receipts.
+func (ps *PushSync) Tolerated(receipt *pb.Receipt, po, r uint8) bool {
+	return ps.tolerated(receipt, po, r)
+}
+
 // FirstHops returns the first-hop memory.
 func (ps *PushSync) FirstHops() *firsthop.Memory { return ps.firstHops }
 
