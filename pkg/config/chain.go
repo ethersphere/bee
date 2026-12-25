@@ -125,6 +125,27 @@ var (
 		},
 	}
 
+	// LightTestnet runs on the Testnet chain with its own contracts.
+	LightTestnet = ChainConfig{
+		ChainID:                abitest.ChainIDv0_9_3_rc4,
+		NetworkID:              abitest.NetworkIDv0_9_3_rc4,
+		PostageStampStartBlock: abitest.PostageStampBlockNumberv0_9_3_rc4,
+		NativeTokenSymbol:      Testnet.NativeTokenSymbol,
+		SwarmTokenSymbol:       Testnet.SwarmTokenSymbol,
+
+		PostageStampAddress:    common.HexToAddress(abitest.PostageStampAddressv0_9_3_rc4),
+		SwapPriceOracleAddress: Testnet.SwapPriceOracleAddress,
+		CurrentFactoryAddress:  Testnet.CurrentFactoryAddress,
+		TokenContractAddress:   common.HexToAddress(abitest.BzzTokenAddressv0_9_3_rc4),
+
+		PostageStampABI: abitest.PostageStampABIv0_9_3_rc4,
+
+		StakingVersions:        []ContractVersion{{Address: common.HexToAddress(abitest.StakingAddressv0_9_3_rc4), ABI: abitest.StakingABIv0_9_3_rc4}},
+		RedistributionVersions: []ContractVersion{{Address: common.HexToAddress(abitest.RedistributionAddressv0_9_3_rc4), ABI: abitest.RedistributionABIv0_9_3_rc4}},
+
+		AcceptedChequebookBytecodeHashes: Testnet.AcceptedChequebookBytecodeHashes,
+	}
+
 	Mainnet = ChainConfig{
 		ChainID:                abi.MainnetChainID,
 		NetworkID:              abi.MainnetNetworkID,
@@ -150,6 +171,14 @@ var (
 		},
 	}
 )
+
+// GetByNetwork is GetByChainID that also tells LightTestnet from Testnet.
+func GetByNetwork(chainID int64, networkID uint64) (ChainConfig, bool) {
+	if chainID == LightTestnet.ChainID && networkID == LightTestnet.NetworkID {
+		return LightTestnet, true
+	}
+	return GetByChainID(chainID)
+}
 
 func GetByChainID(chainID int64) (ChainConfig, bool) {
 	switch chainID {

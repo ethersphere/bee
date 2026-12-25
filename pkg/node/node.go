@@ -646,7 +646,7 @@ func NewBee(
 		}
 	}
 
-	chainCfg, knownChain := config.GetByChainID(chainID)
+	chainCfg, knownChain := config.GetByNetwork(chainID, networkID)
 
 	bzzTokenAddress := chainCfg.TokenContractAddress
 	if o.BzzTokenAddress != (common.Address{}) {
