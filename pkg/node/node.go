@@ -137,6 +137,7 @@ type Bee struct {
 	apiCloser                io.Closer
 	apiServer                *http.Server
 	apiServiceCloser         io.Closer
+	chunkRPCStop             func() // stops the chunk RPC; nil when none is served
 	resolverCloser           io.Closer
 	errorLogWriter           io.Writer
 	tracerCloser             io.Closer
@@ -270,6 +271,13 @@ type Options struct {
 	WarmupTime                    time.Duration
 	WelcomeMessage                string
 	WhitelistedWithdrawalAddress  []string
+	// ChunkSocket is the unix socket the chunk RPC (Get/Put) listens on;
+	// empty serves none.
+	ChunkSocket string
+	// ServeChunks starts the chunk RPC on ChunkSocket over the node's chunk
+	// service and returns the function that stops it. It is set by the
+	// command, since the package that serves it imports this one.
+	ServeChunks func(chunks Chunks, socket string) (stop func(), err error)
 }
 
 const (
@@ -1690,7 +1698,33 @@ func NewBee(
 		return nil, fmt.Errorf("p2ps ready: %w", err)
 	}
 
+	// The chunk RPC starts last, once everything its calls use runs.
+	stop, err := startChunkRPC(b.Chunks, o)
+	if err != nil {
+		return nil, err
+	}
+	if stop != nil {
+		b.chunkRPCStop = stop
+		logger.Info("chunk rpc listening", "socket", o.ChunkSocket)
+	}
+
 	return b, nil
+}
+
+// startChunkRPC starts the chunk RPC when o asks for one, and returns the
+// function that stops it, or nil when none was asked for.
+func startChunkRPC(chunks Chunks, o *Options) (func(), error) {
+	if o.ChunkSocket == "" {
+		return nil, nil
+	}
+	if o.ServeChunks == nil {
+		return nil, errors.New("chunk socket set, but nothing serves the chunk RPC")
+	}
+	stop, err := o.ServeChunks(chunks, o.ChunkSocket)
+	if err != nil {
+		return nil, fmt.Errorf("serve the chunk RPC: %w", err)
+	}
+	return stop, nil
 }
 
 func (b *Bee) SyncingStopped() chan struct{} {
@@ -1781,6 +1815,11 @@ func (b *Bee) Shutdown() error {
 	}
 	if err := eg.Wait(); err != nil {
 		mErr = multierror.Append(mErr, err)
+	}
+
+	// The chunk RPC's calls use the pusher and the store, closed below.
+	if b.chunkRPCStop != nil {
+		b.chunkRPCStop()
 	}
 
 	var wg sync.WaitGroup

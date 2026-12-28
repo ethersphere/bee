@@ -1,0 +1,67 @@
+// Copyright 2026 The Swarm Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+// The SWIP-89 Chunk RPC, as published: Get and Put of one chunk, errors in
+// the reply.
+syntax = "proto3";
+
+package swarm.chunk.v1;
+
+option go_package = "github.com/ethersphere/bee/v2/pkg/chunkrpc/chunkv1";
+
+service ChunkService {
+  rpc Get(GetRequest) returns (GetResponse);
+  rpc Put(PutRequest) returns (PutResponse);
+}
+
+enum Code {
+  CODE_UNSPECIFIED = 0;
+  CODE_NOT_FOUND = 1;
+  CODE_UNAVAILABLE = 2;
+  CODE_INVALID = 3;
+  CODE_INTERNAL = 4;
+}
+
+message ChunkError {
+  bytes address = 1;
+  string message = 2;
+  Code code = 3;
+}
+
+message Chunk {
+  bytes address = 1;
+  bytes data = 2;
+}
+
+message GetRequest {
+  bytes address = 1;
+}
+
+message GetResponse {
+  oneof result {
+    Chunk chunk = 1;
+    ChunkError error = 2;
+  }
+}
+
+message PutRequest {
+  bytes data = 1;
+  bytes stamp = 2;
+  bytes address = 3;
+}
+
+message Receipt {
+  bytes address = 1;
+  bytes storer = 2;
+  bytes signature = 3;
+  bytes nonce = 4;
+  uint32 storage_radius = 5;
+}
+
+message PutResponse {
+  oneof result {
+    Receipt receipt = 1;
+    ChunkError error = 2;
+  }
+}
