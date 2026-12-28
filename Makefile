@@ -213,6 +213,14 @@ protobuf: GOFLAGS=-mod=mod # use modules for protobuf file include option
 protobuf: protobuftools
 	$(GO) generate -run protoc ./...
 
+# chunkrpc-proto regenerates the Go code of the SWIP-89 chunk RPC. The
+# generated files are committed, so builds do not need protoc.
+.PHONY: chunkrpc-proto
+chunkrpc-proto:
+	protoc --go_out=. --go_opt=module=github.com/ethersphere/bee/v2 \
+	  --go-grpc_out=. --go-grpc_opt=module=github.com/ethersphere/bee/v2 \
+	  pkg/chunkrpc/chunkv1/chunk.proto
+
 .PHONY: clean
 clean:
 	$(GO) clean
