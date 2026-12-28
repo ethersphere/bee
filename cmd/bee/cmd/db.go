@@ -18,9 +18,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/puller"
+	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/storer"
 	"github.com/ethersphere/bee/v2/pkg/storer/migration"
@@ -806,9 +809,17 @@ func dbNukeCmd(cmd *cobra.Command) {
 				return errors.New("no data-dir provided")
 			}
 
+			forgetOverlay, err := cmd.Flags().GetBool(optionNameForgetOverlay)
+			if err != nil {
+				return fmt.Errorf("get forget overlay: %w", err)
+			}
+
 			logger.Warning("starting to nuke the DB with data-dir", "path", dataDir)
 			logger.Warning("this process will erase all persisted chunks in your local storage")
 			logger.Warning("it will NOT discriminate any pinned content, in case you were wondering")
+			if forgetOverlay {
+				warnForgetChequebook(logger, dataDir)
+			}
 			logger.Warning("you have another 10 seconds to change your mind and kill this process with CTRL-C...")
 			time.Sleep(10 * time.Second)
 			logger.Warning("proceeding with database nuke...")
@@ -819,11 +830,6 @@ func dbNukeCmd(cmd *cobra.Command) {
 				if err != nil {
 					return fmt.Errorf("delete %s: %w", dir, err)
 				}
-			}
-
-			forgetOverlay, err := cmd.Flags().GetBool(optionNameForgetOverlay)
-			if err != nil {
-				return fmt.Errorf("get forget overlay: %w", err)
 			}
 
 			if forgetOverlay {
@@ -875,6 +881,34 @@ func dbNukeCmd(cmd *cobra.Command) {
 	c.Flags().Bool(optionNameForgetOverlay, false, "forget the overlay and deploy a new chequebook on next boot-up")
 	c.Flags().Bool(optionNameForgetStamps, false, "forget the existing stamps belonging to the node. even when forgotten, they will show up again after a chain resync")
 	cmd.AddCommand(c)
+}
+
+// warnForgetChequebook logs the address of the chequebook that is about to be
+// forgotten, as it is stored only in the statestore.
+func warnForgetChequebook(logger log.Logger, dataDir string) {
+	if _, err := os.Stat(filepath.Join(dataDir, "statestore")); err != nil {
+		return
+	}
+
+	address, found, err := storedChequebook(logger, dataDir)
+	if err != nil {
+		// a damaged statestore must not prevent the nuke
+		logger.Warning("could not read the chequebook address, which will be forgotten", "error", err)
+		return
+	}
+	if found {
+		logger.Warning("the node will forget its chequebook; keep the address and the swarm key to withdraw its funds with 'bee chequebook recover'", "chequebook_address", address)
+	}
+}
+
+func storedChequebook(logger log.Logger, dataDir string) (address common.Address, found bool, err error) {
+	stateStore, _, err := node.InitStateStore(logger, dataDir, 1000)
+	if err != nil {
+		return common.Address{}, false, fmt.Errorf("open statestore: %w", err)
+	}
+	defer func() { err = errors.Join(err, stateStore.Close()) }()
+
+	return chequebook.StoredAddress(stateStore)
 }
 
 func removeContent(path string) error {

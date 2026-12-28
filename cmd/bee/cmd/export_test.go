@@ -5,10 +5,14 @@
 package cmd
 
 import (
+	"context"
 	"io"
 
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
+	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
+	"github.com/ethersphere/bee/v2/pkg/transaction"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -37,6 +41,8 @@ func (c *Command) CheckUnknownParamsForTest(cmd *cobra.Command) error {
 var (
 	NewCommand                  = newCommand
 	CheckPostageSnapshotOptions = checkPostageSnapshotOptions
+	FormatTokenAmount           = formatTokenAmount
+	WarnForgetChequebook        = warnForgetChequebook
 
 	// avoid unused lint errors until the functions are used
 	_ = WithCfgFile
@@ -143,4 +149,11 @@ func LegacyMigrationForTest(cfg *viper.Viper) (mode node.NodeMode, set, remove, 
 	}
 	m := c.legacyMigration(mode)
 	return mode, m.set, m.remove, m.notes, nil
+}
+
+// RecoverChequebooksForTest shows the chequebooks and withdraws from them as
+// the chequebook recover command does.
+func RecoverChequebooksForTest(ctx context.Context, in io.Reader, out io.Writer, transactionService transaction.Service, found []*chequebook.Owned, current common.Address, yes bool) error {
+	r := &chequebookRecovery{out: out, in: in, symbol: "xBZZ", transactionService: transactionService}
+	return r.run(ctx, found, current, yes)
 }

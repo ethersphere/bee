@@ -6,6 +6,8 @@ package chequebook
 import "time"
 
 var (
+	ChequebookKey              = chequebookKey
+	TransferEventID            = transferEventType.ID
 	LastIssuedChequeKey        = lastIssuedChequeKey
 	LastReceivedChequeKey      = lastReceivedChequeKey
 	CashoutActionKey           = cashoutActionKey

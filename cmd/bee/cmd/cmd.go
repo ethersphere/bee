@@ -240,6 +240,7 @@ func newCommand(opts ...option) (c *command, err error) {
 
 	c.initVersionCmd()
 	c.initDBCmd()
+	c.initChequebookCmd()
 	if err := c.initSplitCmd(); err != nil {
 		return nil, err
 	}
