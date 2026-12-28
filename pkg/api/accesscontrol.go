@@ -226,6 +226,7 @@ func (s *Service) actEncryptionHandler(
 
 // actListGranteesHandler is a middleware that decrypts the given address and returns the list of grantees,
 // only the publisher is authorized to access the list.
+// It responds with 400 if the grantee list reference is malformed or has an unsupported version.
 func (s *Service) actListGranteesHandler(w http.ResponseWriter, r *http.Request) {
 	logger := s.logger.WithName("act_list_grantees_handler").Build()
 	paths := struct {
