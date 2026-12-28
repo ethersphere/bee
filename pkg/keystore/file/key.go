@@ -133,6 +133,12 @@ func encryptKey(k *ecdsa.PrivateKey, password string, edg keystore.EDG) ([]byte,
 	})
 }
 
+// DecryptKey decrypts a key file in the Ethereum JSON v3 key file format, as
+// written by this package and by Ethereum clients such as geth.
+func DecryptKey(data []byte, password string, edg keystore.EDG) (*ecdsa.PrivateKey, error) {
+	return decryptKey(data, password, edg)
+}
+
 func decryptKey(data []byte, password string, edg keystore.EDG) (*ecdsa.PrivateKey, error) {
 	var k encryptedKey
 	if err := json.Unmarshal(data, &k); err != nil {

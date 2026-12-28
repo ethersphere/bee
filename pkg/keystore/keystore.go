@@ -13,6 +13,9 @@ import (
 // private key is stored is not valid.
 var ErrInvalidPassword = errors.New("invalid password")
 
+// ErrKeyExists is returned when importing a key under a name that is taken.
+var ErrKeyExists = errors.New("key already exists")
+
 // EDG represents and encoder/decoder/generator for ECDSA private keys
 type EDG interface {
 	Generate() (*ecdsa.PrivateKey, error)
@@ -31,4 +34,7 @@ type Service interface {
 	Exists(name string) (bool, error)
 	// SetKey generates and persists a new private key
 	SetKey(name, password string, edg EDG) (*ecdsa.PrivateKey, error)
+	// ImportKey persists the given private key under name, encrypted with the
+	// password. It returns ErrKeyExists if a key with that name exists.
+	ImportKey(name, password string, pk *ecdsa.PrivateKey, edg EDG) error
 }

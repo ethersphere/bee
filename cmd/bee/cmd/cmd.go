@@ -33,6 +33,9 @@ const (
 	optionNameDBDisableSeeksCompaction     = "db-disable-seeks-compaction"
 	optionNamePassword                     = "password"
 	optionNamePasswordFile                 = "password-file"
+	optionNameSwarmKeyFile                 = "swarm-keyfile"
+	optionNameSwarmKeyFilePasswordFile     = "swarm-keyfile-password-file"
+	optionNameSwarmPrivateKeyFile          = "swarm-private-key-file"
 	optionNameAPIAddr                      = "api-addr"
 	optionNameP2PAddr                      = "p2p-addr"
 	optionNameNATAddr                      = "nat-addr"
@@ -240,6 +243,7 @@ func newCommand(opts ...option) (c *command, err error) {
 
 	c.initVersionCmd()
 	c.initDBCmd()
+	c.initKeysCmd()
 	if err := c.initSplitCmd(); err != nil {
 		return nil, err
 	}
@@ -332,6 +336,9 @@ func (c *command) setAllFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(optionNameDBDisableSeeksCompaction, true, "disables db compactions triggered by seeks")
 	cmd.Flags().String(optionNamePassword, "", "password for decrypting keys")
 	cmd.Flags().String(optionNamePasswordFile, "", "path to a file that contains password for decrypting keys")
+	cmd.Flags().String(optionNameSwarmKeyFile, "", "path to an Ethereum JSON keystore file to use as the swarm key; it is decrypted with the node password, unless swarm-keyfile-password-file is set, and saved in the data directory")
+	cmd.Flags().String(optionNameSwarmKeyFilePasswordFile, "", "path to a file that contains password for decrypting swarm-keyfile, if it differs from the node password")
+	cmd.Flags().String(optionNameSwarmPrivateKeyFile, "", "path to a file that contains a hex-encoded private key to use as the swarm key; it is saved, encrypted with the node password, in the data directory")
 	cmd.Flags().String(optionNameAPIAddr, "127.0.0.1:1633", "HTTP API listen address")
 	cmd.Flags().String(optionNameP2PAddr, ":1634", "P2P listen address")
 	cmd.Flags().String(optionNameNATAddr, "", "NAT exposed address")

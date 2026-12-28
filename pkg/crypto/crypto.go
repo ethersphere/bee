@@ -10,8 +10,11 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
+	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -87,6 +90,48 @@ func DecodeSecp256k1PrivateKey(data []byte) (*ecdsa.PrivateKey, error) {
 	}
 	pvk, _ := btcec.PrivKeyFromBytes(data)
 	return pvk.ToECDSA(), nil
+}
+
+// ErrInvalidSecp256k1PrivateKey is returned for a private key that is not a
+// valid secp256k1 private key.
+var ErrInvalidSecp256k1PrivateKey = errors.New("invalid secp256k1 private key")
+
+// DecodeSecp256k1PrivateKeyHex decodes a secp256k1 private key written as 64
+// hex characters, the form in which Ethereum wallets export private keys. A 0x
+// prefix and surrounding whitespace are accepted. Errors never include the
+// input, which is secret.
+func DecodeSecp256k1PrivateKeyHex(s string) (*ecdsa.PrivateKey, error) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		s = s[2:]
+	}
+	if len(s) != 2*btcec.PrivKeyBytesLen {
+		return nil, fmt.Errorf("%w: want %d hex characters, got %d", ErrInvalidSecp256k1PrivateKey, 2*btcec.PrivKeyBytesLen, len(s))
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: not hex encoded", ErrInvalidSecp256k1PrivateKey)
+	}
+	// DecodeSecp256k1PrivateKey reduces the scalar modulo the curve order, so
+	// the range is checked on the bytes first.
+	d := new(big.Int).SetBytes(b)
+	if d.Sign() == 0 || d.Cmp(btcec.S256().N) >= 0 {
+		return nil, fmt.Errorf("%w: out of range", ErrInvalidSecp256k1PrivateKey)
+	}
+	return DecodeSecp256k1PrivateKey(b)
+}
+
+// CheckSecp256k1PrivateKey returns ErrInvalidSecp256k1PrivateKey unless k is a
+// secp256k1 private key with a scalar between 1 and the curve order minus 1.
+func CheckSecp256k1PrivateKey(k *ecdsa.PrivateKey) error {
+	if k == nil || k.Curve != btcec.S256() {
+		return ErrInvalidSecp256k1PrivateKey
+	}
+	//nolint:staticcheck // SA1019: ecdsa fields are deprecated, but secp256k1 is not supported by crypto/ecdh
+	if k.D == nil || k.D.Sign() <= 0 || k.D.Cmp(btcec.S256().N) >= 0 {
+		return ErrInvalidSecp256k1PrivateKey
+	}
+	return nil
 }
 
 // GenerateSecp256r1Key generates an ECDSA private key using

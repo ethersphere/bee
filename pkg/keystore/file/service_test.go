@@ -7,11 +7,15 @@ package file_test
 import (
 	"bytes"
 	"crypto/elliptic"
+	"encoding/hex"
+	"errors"
+	"os"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/keystore"
 	"github.com/ethersphere/bee/v2/pkg/keystore/file"
 	"github.com/ethersphere/bee/v2/pkg/keystore/test"
 )
@@ -73,4 +77,58 @@ func TestDeprecatedEllipticMarshal(t *testing.T) {
 			t.Fatalf("public key bytes mismatch")
 		}
 	})
+}
+
+// TestDecryptKeyGethKeyfile decrypts a key file written by go-ethereum's
+// keystore.EncryptKey, the format users bring from Ethereum wallets.
+func TestDecryptKeyGethKeyfile(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("testdata/geth-keyfile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pk, err := file.DecryptKey(data, "geth-password", crypto.EDGSecp256_K1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := crypto.NewEthereumAddress(pk.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hex.EncodeToString(addr), "2c7536e3605d9c16a7a3d7b1898e529396a65c23"; got != want {
+		t.Fatalf("got address %s, want %s", got, want)
+	}
+
+	if _, err := file.DecryptKey(data, "wrong password", crypto.EDGSecp256_K1); !errors.Is(err, keystore.ErrInvalidPassword) {
+		t.Fatalf("got error %v, want %v", err, keystore.ErrInvalidPassword)
+	}
+}
+
+func TestRead(t *testing.T) {
+	t.Parallel()
+
+	s := file.New(t.TempDir())
+
+	if _, err := s.Read("swarm"); !errors.Is(err, file.ErrKeyNotFound) {
+		t.Fatalf("got error %v, want %v", err, file.ErrKeyNotFound)
+	}
+
+	pk, _, err := s.Key("swarm", "pass", crypto.EDGSecp256_K1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := s.Read("swarm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := file.DecryptKey(data, "pass", crypto.EDGSecp256_K1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pk.Equal(got) {
+		t.Fatal("read key file does not hold the stored key")
+	}
 }
