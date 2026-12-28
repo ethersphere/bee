@@ -12,7 +12,11 @@ import (
 
 	"github.com/ethersphere/bee/v2/pkg/chunkrpc/chunkv1"
 	"github.com/ethersphere/bee/v2/pkg/node"
+	"github.com/ethersphere/bee/v2/pkg/postage"
+	"github.com/ethersphere/bee/v2/pkg/pusher"
+	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
+	"github.com/ethersphere/bee/v2/pkg/topology"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 )
@@ -110,7 +114,7 @@ func contextError(ctx context.Context) error {
 }
 
 // chunkError is the reply error of a failed call: the node's code, or
-// INTERNAL for an error that carries none.
+// INTERNAL for an error that carries none, and the reason for it.
 func chunkError(addr swarm.Address, err error) *chunkv1.ChunkError {
 	code := chunkv1.Code_CODE_INTERNAL
 	var chErr *node.ChunkError
@@ -121,5 +125,39 @@ func chunkError(addr swarm.Address, err error) *chunkv1.ChunkError {
 		Address: addr.Bytes(),
 		Message: err.Error(),
 		Code:    code,
+		Reason:  errorReason(code, err),
 	}
+}
+
+// reasons are the errors behind the SWIP's reasons.
+var reasons = []struct {
+	err    error
+	reason chunkv1.Reason
+}{
+	{node.ErrChunkInvalidAddress, chunkv1.Reason_INVALID_CHUNK_ADDRESS},
+	{node.ErrChunkInvalidData, chunkv1.Reason_INVALID_CHUNK_DATA},
+	{postage.ErrStampInvalid, chunkv1.Reason_STAMP_INVALID},
+	{postage.ErrOwnerMismatch, chunkv1.Reason_OWNER_MISMATCH},
+	{postage.ErrBucketMismatch, chunkv1.Reason_BUCKET_MISMATCH},
+	{postage.ErrInvalidIndex, chunkv1.Reason_INVALID_INDEX},
+	{storage.ErrNotFound, chunkv1.Reason_STORAGE_NOT_FOUND},
+	{postage.ErrNotUsable, chunkv1.Reason_NOT_USABLE},
+	{postage.ErrChainDisabled, chunkv1.Reason_CHAIN_DISABLED},
+	{topology.ErrNotFound, chunkv1.Reason_NO_PEER_FOUND},
+	{pusher.ErrCouldNotSync, chunkv1.Reason_COULD_NOT_SYNC},
+}
+
+// errorReason is the reason for a failed call. The SWIP has reasons for
+// INVALID and UNAVAILABLE only: NOT_FOUND says enough by itself, and
+// STORAGE_NOT_FOUND is about the stamp's batch, not about the chunk.
+func errorReason(code chunkv1.Code, err error) chunkv1.Reason {
+	if code != chunkv1.Code_CODE_INVALID && code != chunkv1.Code_CODE_UNAVAILABLE {
+		return chunkv1.Reason_REASON_UNSPECIFIED
+	}
+	for _, r := range reasons {
+		if errors.Is(err, r.err) {
+			return r.reason
+		}
+	}
+	return chunkv1.Reason_REASON_UNSPECIFIED
 }

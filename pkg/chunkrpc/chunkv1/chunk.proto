@@ -2,8 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// The SWIP-89 Chunk RPC, as published: Get and Put of one chunk, errors in
-// the reply.
+// The SWIP-89 Chunk RPC: Get and Put of one chunk, errors in the reply, with
+// the error reasons proposed in ethersphere/SWIPs#126.
 syntax = "proto3";
 
 package swarm.chunk.v1;
@@ -23,10 +23,29 @@ enum Code {
   CODE_INTERNAL = 4;
 }
 
+// Reason refines a Code. The code alone says whether to retry; the reason
+// says what was wrong, so a caller does not parse the message. A caller takes
+// a reason it does not know as REASON_UNSPECIFIED.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  INVALID_CHUNK_ADDRESS = 1;
+  INVALID_CHUNK_DATA = 2;
+  STAMP_INVALID = 3;
+  OWNER_MISMATCH = 4;
+  BUCKET_MISMATCH = 5;
+  INVALID_INDEX = 6;
+  STORAGE_NOT_FOUND = 7;
+  NOT_USABLE = 8;
+  CHAIN_DISABLED = 9;
+  NO_PEER_FOUND = 10;
+  COULD_NOT_SYNC = 11;
+}
+
 message ChunkError {
   bytes address = 1;
   string message = 2;
   Code code = 3;
+  Reason reason = 4;
 }
 
 message Chunk {
