@@ -93,7 +93,7 @@ func (s *Service) pssPostHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stamper := postage.NewStamper(s.stamperStore, i, s.signer)
+	stamper := s.nodeStamper(postage.NewStamper(s.stamperStore, i, s.signer))
 
 	err = s.pss.Send(r.Context(), topic, payload, stamper, queries.Recipient, targets)
 	if err != nil {

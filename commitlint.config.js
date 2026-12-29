@@ -1,4 +1,9 @@
 module.exports = {
+	// cli-embedding-poc only: its first commit, a6f6baf21 ("poc cli
+	// embedding"), predates this check on the branch. Rewording it would
+	// rewrite every later hash, so it is skipped instead. Do not merge this
+	// to master.
+	ignores: [(message) => message.trim() === 'poc cli embedding'],
 	rules: {
 		'body-leading-blank': [2, 'always'],
 		'body-case': [0, 'never'],

@@ -217,16 +217,15 @@ func (ps *service) StampIssuers() []*StampIssuer {
 }
 
 func (ps *service) IssuerUsable(st *StampIssuer) bool {
-	cs := ps.postageStore.GetChainState()
+	return BatchUsable(ps.postageStore.GetChainState(), st.data.BlockNumber)
+}
 
-	// this checks at least threshold blocks are seen on the blockchain after
-	// the batch creation, before we start using a stamp issuer. The threshold
-	// is meant to allow enough time for upstream peers to see the batch and
-	// hence validate the stamps issued
-	if cs.Block < st.data.BlockNumber || (cs.Block-st.data.BlockNumber) < blockThreshold {
-		return false
-	}
-	return true
+// BatchUsable reports whether a batch created at block start can be used at
+// chain state cs: at least threshold blocks are seen on the blockchain after
+// the batch creation. The threshold is meant to allow enough time for
+// upstream peers to see the batch and hence validate the stamps issued.
+func BatchUsable(cs *ChainState, start uint64) bool {
+	return cs.Block >= start && cs.Block-start >= blockThreshold
 }
 
 // GetStampIssuer finds a stamp issuer by batch ID.

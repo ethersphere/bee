@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ethersphere/bee/v2/pkg/log"
+	"github.com/ethersphere/bee/v2/pkg/postage"
 	"github.com/ethersphere/bee/v2/pkg/swarm"
 	"github.com/gorilla/mux"
 	dto "github.com/prometheus/client_model/go"
@@ -235,4 +236,10 @@ func SetBPSAuthTimeout(d time.Duration) func() {
 	prev := bpsAuthTimeout
 	bpsAuthTimeout = d
 	return func() { bpsAuthTimeout = prev }
+}
+
+// NodeStamper is the stamper bee's API stamps with, over stamper, logging
+// to logger.
+func NodeStamper(logger log.Logger, stamper postage.Stamper) postage.Stamper {
+	return (&Service{logger: logger}).nodeStamper(stamper)
 }

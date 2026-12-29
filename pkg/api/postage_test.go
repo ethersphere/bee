@@ -32,6 +32,7 @@ import (
 	mockstorer "github.com/ethersphere/bee/v2/pkg/storer/mock"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
 	"github.com/ethersphere/bee/v2/pkg/transaction/backendmock"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestPostageCreateStamp(t *testing.T) {
@@ -828,6 +829,39 @@ func TestPostageDiluteStamp(t *testing.T) {
 
 // Tests the postageAccessHandler middleware for any set of operations that are guarded
 // by the postage semaphore
+// TestPostageAccessHandlerSharedLock checks that the API uses the batch write
+// lock it is given: while a program embedding the node holds it, the API's
+// own batch writes answer 429, and they go through once it is released.
+func TestPostageAccessHandlerSharedLock(t *testing.T) {
+	t.Parallel()
+
+	txHash := common.HexToHash("0x1234")
+	batchID := []byte{1}
+	writes := semaphore.NewWeighted(1)
+	ts, _, _, _, _ := newTestServer(t, testServerOptions{
+		PostageContract: contractMock.New(
+			contractMock.WithCreateBatchFunc(func(context.Context, *big.Int, uint8, bool, string) (common.Hash, []byte, error) {
+				return txHash, batchID, nil
+			}),
+		),
+		PostageWrites: writes,
+	})
+
+	if !writes.TryAcquire(1) {
+		t.Fatal("lock already held")
+	}
+	jsonhttptest.Request(t, ts, http.MethodPost, "/stamps/1000/24", http.StatusTooManyRequests,
+		jsonhttptest.WithExpectedJSONResponse(&jsonhttp.StatusResponse{
+			Code:    http.StatusTooManyRequests,
+			Message: "simultaneous on-chain operations not supported",
+		}),
+	)
+	writes.Release(1)
+	jsonhttptest.Request(t, ts, http.MethodPost, "/stamps/1000/24", http.StatusCreated,
+		jsonhttptest.WithExpectedJSONResponse(&api.PostageCreateResponse{BatchID: batchID, TxHash: txHash.String()}),
+	)
+}
+
 func TestPostageAccessHandler(t *testing.T) {
 	t.Parallel()
 
