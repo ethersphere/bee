@@ -229,6 +229,10 @@ func decryptData(v keyCripto, password string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hex decode IV cipher parameter: %w", err)
 	}
+	// the MAC does not cover the IV, and cipher.NewCTR panics on a wrong length
+	if len(iv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid IV cipher parameter: want %d bytes, got %d", aes.BlockSize, len(iv))
+	}
 	data, err := aesCTRXOR(derivedKey[:16], cipherText, iv)
 	if err != nil {
 		return nil, err

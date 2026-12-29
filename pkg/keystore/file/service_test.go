@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -103,6 +105,29 @@ func TestDecryptKeyGethKeyfile(t *testing.T) {
 
 	if _, err := file.DecryptKey(data, "wrong password", crypto.EDGSecp256_K1); !errors.Is(err, keystore.ErrInvalidPassword) {
 		t.Fatalf("got error %v, want %v", err, keystore.ErrInvalidPassword)
+	}
+}
+
+// TestDecryptKeyInvalidIV checks that an IV of the wrong length is an error. The
+// MAC does not cover the IV, so it stays valid.
+func TestDecryptKeyInvalidIV(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("testdata/geth-keyfile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ivField := regexp.MustCompile(`"iv":\s*"[0-9a-f]{32}"`)
+	if !ivField.Match(data) {
+		t.Fatal("no iv in the key file")
+	}
+
+	for _, iv := range []string{"", "00", strings.Repeat("0", 34)} {
+		invalid := ivField.ReplaceAll(data, []byte(`"iv":"`+iv+`"`))
+		_, err := file.DecryptKey(invalid, "geth-password", crypto.EDGSecp256_K1)
+		if err == nil || !strings.Contains(err.Error(), "invalid IV") {
+			t.Fatalf("iv %q: got error %v, want an invalid IV error", iv, err)
+		}
 	}
 }
 

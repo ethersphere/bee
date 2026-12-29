@@ -5,6 +5,7 @@
 package file
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/ethersphere/bee/v2/pkg/crypto"
@@ -38,6 +39,9 @@ func FuzzDecryptKey(f *testing.F) {
 	f.Add([]byte(`{"version":3,"crypto":{}}`))
 	f.Add([]byte(`not json`))
 	f.Add([]byte(`{"version":1,"crypto":{"cipher":"aes-128-ctr"}}`))
+
+	// (3) Valid MAC with a truncated IV, which the MAC does not cover.
+	f.Add(regexp.MustCompile(`"iv":"[0-9a-f]+"`).ReplaceAll(blob, []byte(`"iv":"00"`)))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		key, err := decryptKey(data, fuzzPassword, crypto.EDGSecp256_K1)
