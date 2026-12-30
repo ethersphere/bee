@@ -31,32 +31,38 @@ type receiptResult struct {
 	err      error
 }
 
-// pushRun is the part that the loops of an origin and of a forwarder share:
-// the peers tried for one chunk, the budget and the pushes in flight. Only the
-// goroutine of the loop calls its methods.
+// pushRun is the state of one chunk push that the loops of an origin and of a
+// forwarder share: the peers tried, the budget and the pending pushes. Only
+// the goroutine of the loop accesses it.
 type pushRun struct {
-	ps        *PushSync
-	ctx       context.Context
-	cancel    context.CancelFunc
-	ch        swarm.Chunk
-	idAddress swarm.Address
-	skip      *skippeers.List    // peers tried, and peers without credit
-	retryC    chan struct{}      // a signal to start another push
-	results   chan receiptResult // of the pushes in flight
-	budget    int                // pushes that can still fail before the run ends
-	inflight  int                // pushes started and not yet returned
-	multiplex int                // extra pushes left to start within the neighborhood
-
-	// originated tells the accounting that the chunk is of this node.
-	originated bool
-	// inflightKey is held by each push until it is done, which can be after the
-	// run has ended. It is empty when there is no key to hold.
-	inflightKey string
+	ps          *PushSync
+	ctx         context.Context
+	cancel      context.CancelFunc
+	ch          swarm.Chunk
+	idAddress   swarm.Address
+	originated  bool               // tells accounting that the chunk originates on this node
+	inflightKey string             // held by each spawned push until done; empty if none
+	skip        *skippeers.List    // peers tried, and peers without credit
+	retryC      chan struct{}      // a signal to start another push
+	results     chan receiptResult // of the pending pushes
+	budget      int                // pushes that can still fail before the run ends
+	pending     int                // pushes started and not yet returned
+	multiplex   int                // extra pushes left to start within the neighborhood
 }
 
-// newPushRun returns a run with a signal for the first push. The caller must
+// newOriginRun returns a pushRun configured for an origin push. The caller must
 // close it.
-func (ps *PushSync) newPushRun(ctx context.Context, ch swarm.Chunk, budget int) (*pushRun, error) {
+func (ps *PushSync) newOriginRun(ctx context.Context, ch swarm.Chunk) (*pushRun, error) {
+	return ps.newPushRun(ctx, ch, maxPushErrors, true, "")
+}
+
+// newForwardRun returns a pushRun configured for a forwarder push. The caller
+// must close it.
+func (ps *PushSync) newForwardRun(ctx context.Context, ch swarm.Chunk, inflightKey string) (*pushRun, error) {
+	return ps.newPushRun(ctx, ch, 1, false, inflightKey)
+}
+
+func (ps *PushSync) newPushRun(ctx context.Context, ch swarm.Chunk, budget int, originated bool, inflightKey string) (*pushRun, error) {
 	idAddress, err := storage.IdentityAddress(ch)
 	if err != nil {
 		return nil, err
@@ -64,22 +70,24 @@ func (ps *PushSync) newPushRun(ctx context.Context, ch swarm.Chunk, budget int) 
 
 	ctx, cancel := context.WithCancel(ctx)
 	run := &pushRun{
-		ps:        ps,
-		ctx:       ctx,
-		cancel:    cancel,
-		ch:        ch,
-		idAddress: idAddress,
-		skip:      skippeers.NewList(0),
-		retryC:    make(chan struct{}, max(1, maxMultiplexForwards)),
-		results:   make(chan receiptResult),
-		budget:    budget,
-		multiplex: maxMultiplexForwards,
+		ps:          ps,
+		ctx:         ctx,
+		cancel:      cancel,
+		ch:          ch,
+		idAddress:   idAddress,
+		originated:  originated,
+		inflightKey: inflightKey,
+		skip:        skippeers.NewList(0),
+		retryC:      make(chan struct{}, max(1, maxMultiplexForwards)),
+		results:     make(chan receiptResult),
+		budget:      budget,
+		multiplex:   maxMultiplexForwards,
 	}
 	run.retry()
 	return run, nil
 }
 
-// close ends the run. The pushes in flight go on, without a reader of their
+// close ends the run. The pending pushes go on, without a reader of their
 // results.
 func (r *pushRun) close() {
 	r.skip.Close()
@@ -125,22 +133,24 @@ func (r *pushRun) send(peer swarm.Address, rad uint8) {
 	r.skip.Forever(r.idAddress, peer)
 
 	ps.metrics.TotalSendAttempts.Inc()
-	r.inflight++
+	r.pending++
 
-	if r.inflightKey != "" {
-		ps.inflightChunks.inc(r.inflightKey)
+	key := r.inflightKey
+	if key != "" {
+		ps.inflightChunks.inc(key)
 	}
+	ctx, results, ch := r.ctx, r.results, r.ch
 	safe.Go(ps.logger, "pushsync-push", func() {
-		if r.inflightKey != "" {
-			defer ps.inflightChunks.del(r.inflightKey)
+		if key != "" {
+			defer ps.inflightChunks.del(key)
 		}
-		ps.push(r.ctx, r.results, peer, r.ch, action)
+		ps.push(ctx, results, peer, ch, action)
 	})
 }
 
 // received must be called for each result, before anything else is done with it.
 func (r *pushRun) received(result receiptResult) {
-	r.inflight--
+	r.pending--
 	r.ps.measurePushPeer(result.pushTime, result.err)
 }
 
@@ -156,15 +166,15 @@ func (r *pushRun) failed(peer swarm.Address, err error) {
 	r.retry()
 }
 
-// clearOverdrafts removes the peers that are skipped for their overdraft and
-// reports whether there were any.
-func (r *pushRun) clearOverdrafts() bool {
-	return r.skip.PruneExpiresAfter(r.idAddress, overDraftRefresh) > 0
-}
+// refreshOverdrafts clears peers skipped for an overdraft when a search ended
+// without a peer, waits until their balance can be refreshed, and signals
+// another push. It reports whether it refreshed any overdrafts, or the error of
+// the context if canceled while waiting.
+func (r *pushRun) refreshOverdrafts(searchErr error) (bool, error) {
+	if !noPeer(searchErr) || r.skip.PruneExpiresAfter(r.idAddress, overDraftRefresh) == 0 {
+		return false, nil
+	}
 
-// awaitOverdraftRefresh waits until the overdrafts can be refreshed, and then
-// signals another push.
-func (r *pushRun) awaitOverdraftRefresh() error {
 	r.ps.metrics.OverdraftRefresh.Inc()
 	if r.ps.overDraftRefreshLimiter.Allow() {
 		r.ps.logger.Debug("sleeping to refresh overdraft balance")
@@ -173,17 +183,9 @@ func (r *pushRun) awaitOverdraftRefresh() error {
 	select {
 	case <-time.After(overDraftRefresh):
 		r.retry()
-		return nil
+		return true, nil
 	case <-r.ctx.Done():
-		return r.ctx.Err()
-	}
-}
-
-// logSearchError logs why the search for the next peer ended, unless there is
-// just no peer left.
-func (r *pushRun) logSearchError(err error) {
-	if !errors.Is(err, topology.ErrNotFound) {
-		r.ps.logger.Debug("next peer", "chunk_address", r.ch.Address(), "error", err)
+		return false, r.ctx.Err()
 	}
 }
 

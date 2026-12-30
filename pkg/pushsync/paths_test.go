@@ -224,6 +224,12 @@ func (s *pathStream) receipts(t *testing.T) []*pb.Receipt {
 func deliverTo(t *testing.T, ps *pushsync.PushSync, ch swarm.Chunk, writeErr error) (*pathStream, error) {
 	t.Helper()
 
+	return deliverToContext(context.Background(), t, ps, ch, writeErr)
+}
+
+func deliverToContext(ctx context.Context, t *testing.T, ps *pushsync.PushSync, ch swarm.Chunk, writeErr error) (*pathStream, error) {
+	t.Helper()
+
 	stamp, err := ch.Stamp().MarshalBinary()
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +239,7 @@ func deliverTo(t *testing.T, ps *pushsync.PushSync, ch swarm.Chunk, writeErr err
 		t.Fatal(err)
 	}
 	peer := p2p.Peer{Address: swarm.MustParseHexAddress("8000000000000000000000000000000000000000000000000000000000000000")}
-	err = ps.Protocol().StreamSpecs[0].Handler(context.Background(), peer, stream)
+	err = ps.Protocol().StreamSpecs[0].Handler(ctx, peer, stream)
 	return stream, err
 }
 
@@ -318,6 +324,19 @@ func TestOriginEndsWithError(t *testing.T) {
 				t.Helper()
 				r, n := refusingRecorder(map[string]p2p.ProtocolSpec{first.String(): receiptProtocol(t, swarm.MaxPO)})
 				return pathConfig{light: true, recorder: r, topology: mock.WithPeers(peers[:2]...)}, n
+			},
+			wantErr:     pushsync.ErrShallowReceipt,
+			wantStreams: 2,
+			wantReceipt: true,
+		},
+		{
+			// The chunk is within the full node's own AOR (radius 0), yet an
+			// existing shallow receipt must take precedence over ErrWantSelf.
+			name: "full node within AOR prefers shallow receipt over self",
+			config: func(t *testing.T) (pathConfig, *atomic.Int32) {
+				t.Helper()
+				r, n := refusingRecorder(map[string]p2p.ProtocolSpec{first.String(): receiptProtocol(t, swarm.MaxPO)})
+				return pathConfig{recorder: r, topology: mock.WithPeers(peers[:2]...)}, n
 			},
 			wantErr:     pushsync.ErrShallowReceipt,
 			wantStreams: 2,
@@ -461,6 +480,26 @@ func TestOverdraftWait(t *testing.T) {
 			}
 			if receipts := stream.receipts(t); len(receipts) != 1 || receipts[0].Err != "" {
 				t.Fatalf("got receipts %v, want one without an error", receipts)
+			}
+		})
+	})
+
+	t.Run("forwarder canceled", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			ps := newNode(t, 1, false)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			time.AfterFunc(refresh/2, cancel)
+
+			start := time.Now()
+			if _, err := deliverToContext(ctx, t, ps, chunk, nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v, want %v", err, context.Canceled)
+			}
+			if got := time.Since(start); got != refresh/2 {
+				t.Fatalf("returned after %v, want at the cancel after %v", got, refresh/2)
 			}
 		})
 	})
@@ -788,4 +827,112 @@ func TestOriginKeepsDeepestShallowReceipt(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSearchErrorWithPendingPush checks that when a multiplexed peer search
+// ends with an error (or ErrWantSelf) while an earlier push is already in
+// flight, both origin and forwarder keep waiting for the pending push instead
+// of aborting or storing early.
+func TestSearchErrorWithPendingPush(t *testing.T) {
+	t.Parallel()
+
+	chunk := testingc.FixtureChunk("7000")
+	peer := pathPeers(chunk.Address(), 1)[0]
+
+	t.Run("origin", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var searches atomic.Int32
+			ps, _ := newPathNode(t, pathConfig{
+				recorder: streamtest.New(streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+					peer.String(): delayedProtocol(receiptProtocol(t, 0), time.Second),
+				})),
+				topology: mock.WithClosestPeerFunc(func(_ swarm.Address, _ bool, _ topology.Select, skip ...swarm.Address) (swarm.Address, error) {
+					if searches.Add(1) == 1 && len(skip) == 0 {
+						return peer, nil
+					}
+					return swarm.ZeroAddress, errPath
+				}),
+			})
+
+			receipt, err := ps.PushChunkToClosest(context.Background(), chunk)
+			if err != nil {
+				t.Fatalf("got %v, want valid receipt from pending push", err)
+			}
+			if !receipt.Address.Equal(chunk.Address()) {
+				t.Fatalf("got receipt for %s, want %s", receipt.Address, chunk.Address())
+			}
+		})
+	})
+
+	t.Run("forwarder", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			// With radius 2 the node (PO 1) forwards into the neighborhood (PO >= 8),
+			// which triggers multiplexed searches; with the only closer peer skipped,
+			// ClosestPeer returns ErrWantSelf while the first push is pending.
+			ps, storer := newPathNode(t, pathConfig{
+				radius: fixedRadius(2),
+				recorder: streamtest.New(streamtest.WithPeerProtocols(map[string]p2p.ProtocolSpec{
+					peer.String(): delayedProtocol(receiptProtocol(t, 0), time.Second),
+				})),
+				topology: mock.WithPeers(peer),
+			})
+
+			stream, err := deliverTo(t, ps, chunk, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipts := stream.receipts(t); len(receipts) != 1 || receipts[0].Err != "" {
+				t.Fatalf("got receipts %v, want forwarded receipt without error", receipts)
+			}
+			if storer.hasChunk(t, chunk.Address()) {
+				t.Fatal("chunk stored locally while a closer peer push was pending")
+			}
+		})
+	})
+}
+
+// TestForwarderDoesNotWaitForPendingAfterBudget checks that once a forwarder's
+// budget is exhausted by failed results, it returns ErrNoPush immediately even
+// if a slow multiplexed push is still in flight, while keeping the inflight
+// key held until that slow push finishes.
+func TestForwarderDoesNotWaitForPendingAfterBudget(t *testing.T) {
+	t.Parallel()
+
+	const slowDelay = 10 * time.Second
+
+	chunk := testingc.FixtureChunk("7000")
+	peers := pathPeers(chunk.Address(), 4)
+
+	synctest.Test(t, func(t *testing.T) {
+		recorder, _ := refusingRecorder(map[string]p2p.ProtocolSpec{
+			peers[0].String(): delayedProtocol(receiptProtocol(t, 0), slowDelay),
+		})
+		ps, _ := newPathNode(t, pathConfig{
+			radius:   fixedRadius(2),
+			recorder: recorder,
+			topology: mock.WithPeers(peers...),
+		})
+
+		start := time.Now()
+		stream, err := deliverTo(t, ps, chunk, nil)
+		wantRefusal(t, stream, err, pushsync.ErrNoPush.Error())
+		if elapsed := time.Since(start); elapsed >= slowDelay {
+			t.Fatalf("handler waited %v for slow push after budget was spent", elapsed)
+		}
+
+		synctest.Wait()
+		if got := ps.InflightLen(); got != 1 {
+			t.Fatalf("got %d inflight keys while slow push is still running, want 1", got)
+		}
+
+		time.Sleep(slowDelay)
+		synctest.Wait()
+		if got := ps.InflightLen(); got != 0 {
+			t.Fatalf("got %d inflight keys after slow push finished, want 0", got)
+		}
+	})
 }

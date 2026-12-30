@@ -44,10 +44,10 @@ func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Re
 // pushAsOrigin pushes a chunk of this node into the network and returns a valid
 // receipt: one of a storer within the neighborhood of the chunk.
 //
-// It goes on after errors and shallow receipts, until maxPushErrors pushes did
-// not bring a valid receipt. It also starts another push every
-// preemptiveInterval while the others are slow. The first-hop memory picks the
-// peers.
+// It goes on after errors and shallow receipts, until its budget of
+// maxPushErrors failed pushes (plus maxMultiplexForwards within the
+// neighborhood) is spent. It also starts another push every preemptiveInterval
+// while the others are slow. The first-hop memory picks the peers.
 //
 // An origin does not store the chunk first, so that the chunk always goes into
 // the network. It returns topology.ErrWantSelf, which tells the caller to store
@@ -61,18 +61,17 @@ func (ps *PushSync) pushAsOrigin(ctx context.Context, ch swarm.Chunk) (*pb.Recei
 
 	ps.metrics.TotalRequests.Inc()
 
-	run, err := ps.newPushRun(ctx, ch, maxPushErrors)
+	run, err := ps.newOriginRun(ctx, ch)
 	if err != nil {
 		return nil, err
 	}
 	defer run.close()
-	run.originated = true
 
 	ticker := time.NewTicker(preemptiveInterval)
 	defer ticker.Stop()
 
 	var (
-		firstHops        = ps.newOriginPush(ch.Address())
+		hops             = ps.newOriginPush(ch.Address())
 		shallowReceipt   *pb.Receipt // the one with the highest PO
 		shallowReceiptPO uint8
 	)
@@ -80,7 +79,7 @@ func (ps *PushSync) pushAsOrigin(ctx context.Context, ch swarm.Chunk) (*pb.Recei
 	// An origin whose budget is spent still waits for the pushes in flight:
 	// they run on their own timeout and are paid for when their receipt
 	// arrives, so dropping their result would waste a valid receipt.
-	for run.budget > 0 || run.inflight > 0 {
+	for run.budget > 0 || run.pending > 0 {
 		select {
 		case <-run.ctx.Done():
 			return nil, ErrNoPush
@@ -102,21 +101,24 @@ func (ps *PushSync) pushAsOrigin(ctx context.Context, ch swarm.Chunk) (*pb.Recei
 			}
 
 			skipped := run.skipped()
-			peer, err := firstHops.next(rad, skipped)
+			peer, err := hops.next(rad, skipped)
 
-			if noPeer(err) && run.clearOverdrafts() {
-				if err := run.awaitOverdraftRefresh(); err != nil {
-					return nil, err
-				}
+			refreshed, refreshErr := run.refreshOverdrafts(err)
+			if refreshErr != nil {
+				return nil, refreshErr
+			}
+			if refreshed {
 				continue
 			}
 
 			switch {
 			case err == nil:
 				run.send(peer, rad)
-			case run.inflight > 0:
+			case run.pending > 0:
 				// wait for the result of the push in flight
-				run.logSearchError(err)
+				if !errors.Is(err, topology.ErrNotFound) {
+					ps.logger.Debug("next peer", "chunk_address", ch.Address(), "error", err)
+				}
 			case !errors.Is(err, topology.ErrNotFound):
 				return nil, err
 			case shallowReceipt != nil:
@@ -144,7 +146,7 @@ func (ps *PushSync) pushAsOrigin(ctx context.Context, ch swarm.Chunk) (*pb.Recei
 				}
 			}
 
-			firstHops.record(rad, result.peer, err)
+			hops.record(rad, result.peer, err)
 			if err == nil {
 				return result.receipt, nil
 			}
