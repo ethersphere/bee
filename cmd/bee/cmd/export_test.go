@@ -8,7 +8,6 @@ import (
 	"context"
 	"io"
 
-	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
@@ -153,7 +152,7 @@ func LegacyMigrationForTest(cfg *viper.Viper) (mode node.NodeMode, set, remove, 
 
 // RecoverChequebooksForTest shows the chequebooks and withdraws from them as
 // the chequebook recover command does.
-func RecoverChequebooksForTest(ctx context.Context, in io.Reader, out io.Writer, transactionService transaction.Service, found []*chequebook.Owned, current common.Address, yes bool) error {
+func RecoverChequebooksForTest(ctx context.Context, in io.Reader, out io.Writer, transactionService transaction.Service, owned []*chequebook.Owned, yes bool) error {
 	r := &chequebookRecovery{out: out, in: in, symbol: "xBZZ", transactionService: transactionService}
-	return r.run(ctx, found, current, yes)
+	return r.run(ctx, owned, yes)
 }

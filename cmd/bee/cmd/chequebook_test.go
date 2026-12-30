@@ -27,7 +27,10 @@ import (
 func TestChequebookRecoverOptions(t *testing.T) {
 	t.Parallel()
 
-	const endpoint = "http://127.0.0.1:1"
+	const (
+		endpoint = "http://127.0.0.1:1"
+		address  = "0x0000000000000000000000000000000000000001"
+	)
 
 	for _, tc := range []struct {
 		name string
@@ -35,8 +38,9 @@ func TestChequebookRecoverOptions(t *testing.T) {
 		want string
 	}{
 		{name: "invalid address", args: []string{"--address", "0x12", "--blockchain-rpc-endpoint", endpoint}, want: "invalid chequebook address"},
-		{name: "no endpoint", want: "no blockchain RPC endpoint"},
-		{name: "no key", args: []string{"--blockchain-rpc-endpoint", endpoint}, want: "no swarm key"},
+		{name: "no address", args: []string{"--blockchain-rpc-endpoint", endpoint}, want: "no chequebook address"},
+		{name: "no endpoint", args: []string{"--address", address}, want: "no blockchain RPC endpoint"},
+		{name: "no key", args: []string{"--address", address, "--blockchain-rpc-endpoint", endpoint}, want: "no swarm key"},
 		{name: "positional argument", args: []string{"0x12"}, want: "unknown command"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,21 +69,19 @@ func TestChequebookRecover(t *testing.T) {
 	t.Parallel()
 
 	var (
-		first   = common.HexToAddress("0x01")
-		empty   = common.HexToAddress("0x02")
-		current = common.HexToAddress("0x03")
-		second  = common.HexToAddress("0x04")
+		first  = common.HexToAddress("0x01")
+		empty  = common.HexToAddress("0x02")
+		second = common.HexToAddress("0x03")
 	)
-	found := []*chequebook.Owned{
+	owned := []*chequebook.Owned{
 		{Address: first, Balance: big.NewInt(10)},
 		{Address: empty, Balance: big.NewInt(0)},
-		{Address: current, Balance: big.NewInt(20)},
 		{Address: second, Balance: big.NewInt(30)},
 	}
 
 	for _, tc := range []struct {
 		name    string
-		found   []*chequebook.Owned
+		owned   []*chequebook.Owned
 		input   string
 		yes     bool
 		emptied common.Address // has no balance left when withdrawing
@@ -88,15 +90,14 @@ func TestChequebookRecover(t *testing.T) {
 		want    []common.Address
 		wantErr error
 	}{
-		{name: "confirmed", found: found, input: "y\n", status: types.ReceiptStatusSuccessful, want: []common.Address{first, second}},
-		{name: "yes option", found: found, yes: true, status: types.ReceiptStatusSuccessful, want: []common.Address{first, second}},
-		{name: "declined", found: found, input: "n\n"},
-		{name: "default answer", found: found, input: "\n"},
-		{name: "no input", found: found},
-		{name: "only current and empty", found: found[1:3], yes: true},
-		{name: "none", yes: true, wantOut: "try another --blockchain-rpc-endpoint"},
-		{name: "emptied is skipped", found: found, yes: true, emptied: first, status: types.ReceiptStatusSuccessful, want: []common.Address{second}, wantOut: "Skipped " + first.String()},
-		{name: "reverted stops", found: found, yes: true, status: types.ReceiptStatusFailed, want: []common.Address{first}, wantErr: transaction.ErrTransactionReverted},
+		{name: "confirmed", owned: owned, input: "y\n", status: types.ReceiptStatusSuccessful, want: []common.Address{first, second}},
+		{name: "yes option", owned: owned, yes: true, status: types.ReceiptStatusSuccessful, want: []common.Address{first, second}},
+		{name: "declined", owned: owned, input: "n\n"},
+		{name: "default answer", owned: owned, input: "\n"},
+		{name: "no input", owned: owned},
+		{name: "only empty", owned: owned[1:2], yes: true, wantOut: "Nothing to withdraw"},
+		{name: "emptied is skipped", owned: owned, yes: true, emptied: first, status: types.ReceiptStatusSuccessful, want: []common.Address{second}, wantOut: "Skipped " + first.String()},
+		{name: "reverted stops", owned: owned, yes: true, status: types.ReceiptStatusFailed, want: []common.Address{first}, wantErr: transaction.ErrTransactionReverted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,7 +105,7 @@ func TestChequebookRecover(t *testing.T) {
 			var sent []common.Address
 			service := transactionmock.New(
 				transactionmock.WithCallFunc(func(_ context.Context, request *transaction.TxRequest) ([]byte, error) {
-					for _, cb := range tc.found {
+					for _, cb := range tc.owned {
 						if cb.Address == *request.To && cb.Address != tc.emptied {
 							return common.BigToHash(cb.Balance).Bytes(), nil
 						}
@@ -121,7 +122,7 @@ func TestChequebookRecover(t *testing.T) {
 			)
 
 			var out bytes.Buffer
-			err := cmd.RecoverChequebooksForTest(context.Background(), strings.NewReader(tc.input), &out, service, tc.found, current, tc.yes)
+			err := cmd.RecoverChequebooksForTest(context.Background(), strings.NewReader(tc.input), &out, service, tc.owned, tc.yes)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("got error %v, want %v", err, tc.wantErr)
 			}

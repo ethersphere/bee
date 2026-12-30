@@ -48,13 +48,17 @@ func (c *command) initChequebookRecoverCmd(parent *cobra.Command) {
 		Short: "Withdraw funds from previous chequebooks to the node's wallet",
 		Long: `Withdraw funds from previous chequebooks to the node's wallet.
 
-Finds the chequebooks that were deployed by the current factory, are owned by
-the node's Ethereum account and received a deposit from it. Shows how much can
-be withdrawn from each and asks before sending any transaction.
+Shows how much can be withdrawn from each of the given chequebooks and asks
+before sending any transaction. The chequebooks must be deployed by the current
+factory and owned by the node's Ethereum account.
+
+The address of a chequebook is in the log of the node that used it, as
+chequebook_address. It can also be found with a block explorer, among the
+recipients of the BZZ transfers sent by the node's Ethereum account.
 
 Only the swarm key and a blockchain RPC endpoint are needed. The chequebook used
-by the node in the data directory is left alone. Stop the node before running
-this command.`,
+by the node in the data directory is refused. Stop the node before running this
+command.`,
 		Args:              cobra.NoArgs,
 		PersistentPreRunE: c.CheckUnknownParams,
 		PreRunE: func(cmd *cobra.Command, args []string) error {
@@ -68,7 +72,7 @@ this command.`,
 	}
 
 	c.setAllFlags(cmd)
-	cmd.Flags().StringSlice(optionNameChequebookAddress, nil, "chequebook to recover, instead of searching for them; can be repeated")
+	cmd.Flags().StringSlice(optionNameChequebookAddress, nil, "address of a chequebook to recover; can be repeated")
 	cmd.Flags().Bool(optionNameChequebookYes, false, "withdraw without asking for confirmation")
 	parent.AddCommand(cmd)
 }
@@ -84,6 +88,9 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 	if err != nil {
 		return err
 	}
+	if len(addresses) == 0 {
+		return fmt.Errorf("no chequebook address; provide --%s, see --help for where to find it", optionNameChequebookAddress)
+	}
 	yes, err := cmd.Flags().GetBool(optionNameChequebookYes)
 	if err != nil {
 		return fmt.Errorf("get yes: %w", err)
@@ -94,7 +101,7 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		return fmt.Errorf("no blockchain RPC endpoint; provide --%s", optionNameBlockchainRpcEndpoint)
 	}
 
-	// configureSigner creates a missing key, which would search the
+	// configureSigner creates a missing key, which would look for
 	// chequebooks of a new and empty account
 	dataDir := c.config.GetString(optionNameDataDir)
 	keysDir := filepath.Join(dataDir, "keys")
@@ -166,27 +173,19 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		transactionService: transactionService,
 	}
 
-	var found []*chequebook.Owned
-	if len(addresses) > 0 {
-		for _, address := range addresses {
-			if hasCurrent && address == current {
-				return fmt.Errorf("chequebook %s is used by the node in this data directory; withdraw from it with POST /chequebook/withdraw", address)
-			}
-			owned, err := chequebook.LookupOwned(ctx, factory, transactionService, address, owner)
-			if err != nil {
-				return err
-			}
-			found = append(found, owned)
+	var owned []*chequebook.Owned
+	for _, address := range addresses {
+		if hasCurrent && address == current {
+			return fmt.Errorf("chequebook %s is used by the node in this data directory; withdraw from it with POST /chequebook/withdraw", address)
 		}
-	} else {
-		r.printf("Searching for chequebooks owned by %s\n", owner)
-		found, err = chequebook.FindOwned(ctx, backend, factory, transactionService, owner)
+		cb, err := chequebook.LookupOwned(ctx, factory, transactionService, address, owner)
 		if err != nil {
-			return fmt.Errorf("find chequebooks, try another RPC endpoint or provide --%s: %w", optionNameChequebookAddress, err)
+			return err
 		}
+		owned = append(owned, cb)
 	}
 
-	return r.run(ctx, found, current, yes)
+	return r.run(ctx, owned, yes)
 }
 
 // chequebookRecovery withdraws funds from chequebooks to their owner.
@@ -202,18 +201,13 @@ func (r *chequebookRecovery) printf(format string, args ...any) {
 	_, _ = fmt.Fprintf(r.out, format, args...)
 }
 
-// run shows the chequebooks and withdraws from those that hold funds, except
-// from the current one.
-func (r *chequebookRecovery) run(ctx context.Context, found []*chequebook.Owned, current common.Address, yes bool) error {
+// run shows the chequebooks and withdraws from those that hold funds.
+func (r *chequebookRecovery) run(ctx context.Context, owned []*chequebook.Owned, yes bool) error {
 	var (
 		funded []*chequebook.Owned
 		total  = new(big.Int)
 	)
-	for _, cb := range found {
-		if cb.Address == current {
-			r.printf("  %s  %s  used by this node, skipped\n", cb.Address, r.amount(cb.Balance))
-			continue
-		}
+	for _, cb := range owned {
 		r.printf("  %s  %s\n", cb.Address, r.amount(cb.Balance))
 		if cb.Balance.Sign() > 0 {
 			funded = append(funded, cb)
@@ -221,7 +215,7 @@ func (r *chequebookRecovery) run(ctx context.Context, found []*chequebook.Owned,
 		}
 	}
 	if len(funded) == 0 {
-		r.printf("No previous chequebook with funds was found.\nIf you expected one, try another --%s, as some do not serve the full history, or provide --%s, which is needed when it was funded only from another account.\n", optionNameBlockchainRpcEndpoint, optionNameChequebookAddress)
+		r.printf("Nothing to withdraw.\n")
 		return nil
 	}
 
