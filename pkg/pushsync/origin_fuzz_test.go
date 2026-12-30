@@ -22,7 +22,7 @@ import (
 // FuzzOriginReceiptLoop drives peer-controlled receipt bytes through the entire
 // originator/client push loop of the real PushSync service:
 //
-//	PushChunkToClosest -> pushToClosest(origin=true) -> push -> pushChunkToPeer
+//	PushChunkToClosest -> pushAsOrigin -> push -> pushChunkToPeer
 //
 // A malicious-peer protocol handler drains the outgoing pb.Delivery and then
 // writes the fuzzed bytes back verbatim with stream.Write (bypassing the

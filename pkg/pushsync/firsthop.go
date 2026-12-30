@@ -64,7 +64,7 @@ func (o *originPush) pick(radius uint8, skip []swarm.Address) (swarm.Address, fi
 	valid := o.connectedValid(radius, view.Valid)
 	if known := closestOf(o.chunk, valid, skip); !known.IsZero() {
 		if view.ProbeDue && !o.probed {
-			candidate, err := ps.closestPeer(o.chunk, true, slices.Concat(skip, view.Paused, valid))
+			candidate, err := ps.findPeer(o.chunk, false, slices.Concat(skip, view.Paused, valid))
 			if err == nil {
 				if closer, _ := candidate.Closer(o.chunk, known); closer && ps.firstHops.ClaimProbe(radius, o.chunk) {
 					return candidate, firstHopSourceProbe, nil
@@ -74,7 +74,7 @@ func (o *originPush) pick(radius uint8, skip []swarm.Address) (swarm.Address, fi
 		return known, firstHopSourceValid, nil
 	}
 
-	peer, err := ps.closestPeer(o.chunk, true, slices.Concat(skip, view.Paused))
+	peer, err := ps.findPeer(o.chunk, false, slices.Concat(skip, view.Paused))
 	if !errors.Is(err, topology.ErrNotFound) || len(view.Paused) == 0 {
 		return peer, firstHopSourceUnknown, err
 	}
