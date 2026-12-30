@@ -133,6 +133,12 @@ func encryptKey(k *ecdsa.PrivateKey, password string, edg keystore.EDG) ([]byte,
 	})
 }
 
+// DecryptKey decrypts a key file in the Ethereum JSON v3 key file format, as
+// written by this package and by Ethereum clients such as geth.
+func DecryptKey(data []byte, password string, edg keystore.EDG) (*ecdsa.PrivateKey, error) {
+	return decryptKey(data, password, edg)
+}
+
 func decryptKey(data []byte, password string, edg keystore.EDG) (*ecdsa.PrivateKey, error) {
 	var k encryptedKey
 	if err := json.Unmarshal(data, &k); err != nil {
@@ -222,6 +228,10 @@ func decryptData(v keyCripto, password string) ([]byte, error) {
 	iv, err := hex.DecodeString(v.CipherParams.IV)
 	if err != nil {
 		return nil, fmt.Errorf("hex decode IV cipher parameter: %w", err)
+	}
+	// the MAC does not cover the IV, and cipher.NewCTR panics on a wrong length
+	if len(iv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid IV cipher parameter: want %d bytes, got %d", aes.BlockSize, len(iv))
 	}
 	data, err := aesCTRXOR(derivedKey[:16], cipherText, iv)
 	if err != nil {

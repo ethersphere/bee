@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -308,5 +309,99 @@ func TestNewOverlayFromEthereumAddress(t *testing.T) {
 		if !wantAddress.Equal(gotAddress) {
 			t.Errorf("Expected %s, but got %s", wantAddress, gotAddress)
 		}
+	}
+}
+
+func TestDecodeSecp256k1PrivateKeyHex(t *testing.T) {
+	t.Parallel()
+
+	const (
+		keyHex  = "4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
+		address = "2c7536e3605d9c16a7a3d7b1898e529396a65c23"
+		// order is the order of the secp256k1 curve.
+		order = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+	)
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		valid bool
+	}{
+		{name: "plain", input: keyHex, valid: true},
+		{name: "0x prefix", input: "0x" + keyHex, valid: true},
+		{name: "0X prefix", input: "0X" + keyHex, valid: true},
+		{name: "upper case", input: strings.ToUpper(keyHex), valid: true},
+		{name: "surrounding whitespace", input: "  0x" + keyHex + "\n", valid: true},
+		{name: "empty", input: ""},
+		{name: "too short", input: keyHex[:62]},
+		{name: "too long", input: keyHex + "00"},
+		{name: "not hex", input: "zz" + keyHex[2:]},
+		{name: "inner whitespace", input: keyHex[:32] + " " + keyHex[33:]},
+		{name: "zero", input: strings.Repeat("0", 64)},
+		{name: "curve order", input: order},
+		{name: "above curve order", input: strings.Repeat("f", 64)},
+		{name: "curve order minus one", input: order[:63] + "0", valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			k, err := crypto.DecodeSecp256k1PrivateKeyHex(tc.input)
+			if !tc.valid {
+				if !errors.Is(err, crypto.ErrInvalidSecp256k1PrivateKey) {
+					t.Fatalf("got error %v, want %v", err, crypto.ErrInvalidSecp256k1PrivateKey)
+				}
+				if tc.input != "" && strings.Contains(err.Error(), strings.TrimSpace(tc.input)) {
+					t.Fatal("error contains the private key")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := crypto.CheckSecp256k1PrivateKey(k); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name != "curve order minus one" {
+				addr, err := crypto.NewEthereumAddress(k.PublicKey)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := hex.EncodeToString(addr); got != address {
+					t.Fatalf("got address %s, want %s", got, address)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckSecp256k1PrivateKey(t *testing.T) {
+	t.Parallel()
+
+	k, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := crypto.CheckSecp256k1PrivateKey(k); err != nil {
+		t.Fatal(err)
+	}
+
+	r1, err := crypto.GenerateSecp256r1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := crypto.CheckSecp256k1PrivateKey(r1); !errors.Is(err, crypto.ErrInvalidSecp256k1PrivateKey) {
+		t.Fatalf("secp256r1 key: got error %v, want %v", err, crypto.ErrInvalidSecp256k1PrivateKey)
+	}
+
+	zero, err := crypto.DecodeSecp256k1PrivateKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := crypto.CheckSecp256k1PrivateKey(zero); !errors.Is(err, crypto.ErrInvalidSecp256k1PrivateKey) {
+		t.Fatalf("zero key: got error %v, want %v", err, crypto.ErrInvalidSecp256k1PrivateKey)
+	}
+
+	if err := crypto.CheckSecp256k1PrivateKey(nil); !errors.Is(err, crypto.ErrInvalidSecp256k1PrivateKey) {
+		t.Fatalf("nil key: got error %v, want %v", err, crypto.ErrInvalidSecp256k1PrivateKey)
 	}
 }

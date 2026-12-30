@@ -5,7 +5,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	_ "embed"
@@ -716,22 +715,17 @@ func (c *command) configureSigner(cmd *cobra.Command, logger log.Logger) (config
 	}
 
 	var signer crypto.Signer
-	var password string
 	var publicKey *ecdsa.PublicKey
 	var session accesscontrol.Session
-	if p := c.config.GetString(optionNamePassword); p != "" {
-		password = p
-	} else if pf := c.config.GetString(optionNamePasswordFile); pf != "" {
-		b, err := os.ReadFile(pf)
-		if err != nil {
-			return nil, err
-		}
-		password = string(bytes.Trim(b, "\n"))
-	} else {
-		// if libp2p key exists we can assume all required keys exist
-		// so prompt for a password to unlock them
+	password, ok, err := c.configuredPassword()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		// if any key exists prompt for a password to unlock it, the swarm key
+		// can be the only one when it was imported before the first start
 		// otherwise prompt for new password with confirmation to create them
-		exists, err := keystore.Exists(libp2pPKFilename)
+		exists, err := anyKeyExists(keystore, libp2pPKFilename, swarmKeyName)
 		if err != nil {
 			return nil, err
 		}
@@ -748,7 +742,7 @@ func (c *command) configureSigner(cmd *cobra.Command, logger log.Logger) (config
 		}
 	}
 
-	swarmPrivateKey, _, err := keystore.Key("swarm", password, crypto.EDGSecp256_K1)
+	swarmPrivateKey, _, err := keystore.Key(swarmKeyName, password, crypto.EDGSecp256_K1)
 	if err != nil {
 		return nil, fmt.Errorf("swarm key: %w", err)
 	}
