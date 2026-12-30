@@ -54,20 +54,6 @@ func (s *Service) SetKey(name, password string, edg keystore.EDG) (*ecdsa.Privat
 	return pk, nil
 }
 
-func (s *Service) ImportKey(name, password string, pk *ecdsa.PrivateKey, _ keystore.EDG) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, ok := s.m[name]; ok {
-		return keystore.ErrKeyExists
-	}
-	s.m[name] = key{
-		pk:       pk,
-		password: password,
-	}
-	return nil
-}
-
 func (s *Service) Key(name, password string, edg keystore.EDG) (pk *ecdsa.PrivateKey, created bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

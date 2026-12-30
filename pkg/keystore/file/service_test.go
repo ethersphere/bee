@@ -131,6 +131,36 @@ func TestDecryptKeyInvalidIV(t *testing.T) {
 	}
 }
 
+func TestImportKey(t *testing.T) {
+	t.Parallel()
+
+	s := file.New(t.TempDir())
+	first, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := crypto.GenerateSecp256k1Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.ImportKey("swarm", "pass", first, crypto.EDGSecp256_K1); err != nil {
+		t.Fatal(err)
+	}
+	// importing under a taken name is refused
+	if err := s.ImportKey("swarm", "pass", second, crypto.EDGSecp256_K1); !errors.Is(err, file.ErrKeyExists) {
+		t.Fatalf("got error %v, want %v", err, file.ErrKeyExists)
+	}
+
+	got, created, err := s.Key("swarm", "pass", crypto.EDGSecp256_K1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || !got.Equal(first) {
+		t.Fatal("stored key is not the imported one")
+	}
+}
+
 func TestRead(t *testing.T) {
 	t.Parallel()
 

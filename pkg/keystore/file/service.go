@@ -54,13 +54,18 @@ func (s *Service) SetKey(name, password string, edg keystore.EDG) (*ecdsa.Privat
 	return pk, nil
 }
 
+// ErrKeyExists is returned by ImportKey when a key with the name is stored.
+var ErrKeyExists = errors.New("key already exists")
+
+// ImportKey stores the given private key under name, encrypted with the
+// password. It returns ErrKeyExists if a key with that name is stored.
 func (s *Service) ImportKey(name, password string, pk *ecdsa.PrivateKey, edg keystore.EDG) error {
 	exists, err := s.Exists(name)
 	if err != nil {
 		return err
 	}
 	if exists {
-		return keystore.ErrKeyExists
+		return ErrKeyExists
 	}
 	return s.writeKey(name, password, pk, edg)
 }

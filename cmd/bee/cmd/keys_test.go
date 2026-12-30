@@ -35,11 +35,11 @@ func run(t *testing.T, args []string, opts ...cmd.Option) (string, error) {
 	return out.String(), err
 }
 
-// initNode runs bee init on dataDir with the node password and extra args.
-func initNode(t *testing.T, dataDir string, args ...string) error {
+// initNode runs bee init on dataDir with the node password.
+func initNode(t *testing.T, dataDir string) error {
 	t.Helper()
 
-	_, err := run(t, append([]string{"init", "--data-dir", dataDir, "--password", testPassword}, args...))
+	_, err := run(t, []string{"init", "--data-dir", dataDir, "--password", testPassword})
 	return err
 }
 
@@ -118,48 +118,52 @@ func swarmKeyExists(t *testing.T, dataDir string) bool {
 	return exists
 }
 
-func TestImportSwarmKey(t *testing.T) {
+// importKey runs bee keys import on dataDir with the node password and extra
+// args, and returns the output.
+func importKey(t *testing.T, dataDir string, args ...string) (string, error) {
+	t.Helper()
+
+	return run(t, append([]string{"keys", "import", "--data-dir", dataDir, "--password", testPassword}, args...))
+}
+
+func TestKeysImport(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name   string
-		option string
+		format string
 		file   func(t *testing.T, pk *ecdsa.PrivateKey) string
 	}{
 		{
-			name:   "keystore",
-			option: "--swarm-keyfile",
+			format: "keystore",
 			file: func(t *testing.T, pk *ecdsa.PrivateKey) string {
 				t.Helper()
 				return writeKeystoreFile(t, pk, testPassword)
 			},
 		},
-		{
-			name:   "hex",
-			option: "--swarm-private-key-file",
-			file:   writeHexKeyFile,
-		},
+		{format: "hex", file: writeHexKeyFile},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.format, func(t *testing.T) {
 			t.Parallel()
 
 			pk := newKey(t)
 			file := tc.file(t, pk)
 			dataDir := t.TempDir()
 
-			if err := initNode(t, dataDir, tc.option, file); err != nil {
-				t.Fatal(err)
-			}
-			if !storedSwarmKey(t, dataDir).Equal(pk) {
-				t.Fatal("imported key is not saved in the data directory")
-			}
-
 			// the same key again is accepted
-			if err := initNode(t, dataDir, tc.option, file); err != nil {
-				t.Fatal(err)
+			for _, want := range []string{"imported swarm key", "already imported"} {
+				out, err := importKey(t, dataDir, "--format", tc.format, "--input", file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(out, want) {
+					t.Fatalf("got output %q, want %q", out, want)
+				}
+				if !storedSwarmKey(t, dataDir).Equal(pk) {
+					t.Fatal("imported key is not saved in the data directory")
+				}
 			}
 
-			// without the option the saved key is used
+			// the node uses the imported key
 			if err := initNode(t, dataDir); err != nil {
 				t.Fatal(err)
 			}
@@ -168,7 +172,7 @@ func TestImportSwarmKey(t *testing.T) {
 			}
 
 			// a different key is refused and does not replace the saved one
-			err := initNode(t, dataDir, tc.option, tc.file(t, newKey(t)))
+			_, err := importKey(t, dataDir, "--format", tc.format, "--input", tc.file(t, newKey(t)))
 			if err == nil || !strings.Contains(err.Error(), "different swarm key") {
 				t.Fatalf("got error %v, want a different swarm key error", err)
 			}
@@ -179,9 +183,9 @@ func TestImportSwarmKey(t *testing.T) {
 	}
 }
 
-// TestImportSwarmKeyAfterInstall follows the steps in the different swarm key
-// error on a node that was only initialized, as package installation does.
-func TestImportSwarmKeyAfterInstall(t *testing.T) {
+// TestKeysImportAfterInstall follows the steps in the different swarm key error
+// on a node that was only initialized, as package installation does.
+func TestKeysImportAfterInstall(t *testing.T) {
 	t.Parallel()
 
 	dataDir := t.TempDir()
@@ -193,7 +197,7 @@ func TestImportSwarmKeyAfterInstall(t *testing.T) {
 	file := writeKeystoreFile(t, pk, testPassword)
 	keyPath := filepath.Join(dataDir, "keys", "swarm.key")
 
-	err := initNode(t, dataDir, "--swarm-keyfile", file)
+	_, err := importKey(t, dataDir, "--input", file)
 	if err == nil || !strings.Contains(err.Error(), "move "+keyPath+" to a safe place") {
 		t.Fatalf("got error %v, want one that says to move %s", err, keyPath)
 	}
@@ -201,7 +205,20 @@ func TestImportSwarmKeyAfterInstall(t *testing.T) {
 	if err := os.Rename(keyPath, filepath.Join(t.TempDir(), "swarm.key")); err != nil {
 		t.Fatal(err)
 	}
-	if err := initNode(t, dataDir, "--swarm-keyfile", file); err != nil {
+
+	// the other keys of the node are encrypted with a different password
+	_, err = run(t, []string{"keys", "import", "--data-dir", dataDir, "--password", "wrong", "--format", "hex", "--input", writeHexKeyFile(t, pk)})
+	if !errors.Is(err, keystore.ErrInvalidPassword) {
+		t.Fatalf("got error %v, want %v", err, keystore.ErrInvalidPassword)
+	}
+	if swarmKeyExists(t, dataDir) {
+		t.Fatal("key saved with a password that does not unlock the other keys")
+	}
+
+	if _, err := importKey(t, dataDir, "--input", file); err != nil {
+		t.Fatal(err)
+	}
+	if err := initNode(t, dataDir); err != nil {
 		t.Fatal(err)
 	}
 	if !storedSwarmKey(t, dataDir).Equal(pk) {
@@ -209,7 +226,7 @@ func TestImportSwarmKeyAfterInstall(t *testing.T) {
 	}
 }
 
-func TestImportSwarmKeyInvalid(t *testing.T) {
+func TestKeysImportInvalid(t *testing.T) {
 	t.Parallel()
 
 	missing := filepath.Join(t.TempDir(), "missing")
@@ -223,20 +240,20 @@ func TestImportSwarmKeyInvalid(t *testing.T) {
 		args []string
 		want error
 	}{
-		{name: "missing keystore", args: []string{"--swarm-keyfile", missing}, want: os.ErrNotExist},
-		{name: "missing hex file", args: []string{"--swarm-private-key-file", missing}, want: os.ErrNotExist},
-		{name: "wrong keystore password", args: []string{"--swarm-keyfile", writeKeystoreFile(t, newKey(t), "other-password")}, want: keystore.ErrInvalidPassword},
-		{name: "wrong separate keystore password", args: []string{"--swarm-keyfile", writeKeystoreFile(t, newKey(t), testPassword), "--swarm-keyfile-password-file", writePasswordFile(t, "wrong")}, want: keystore.ErrInvalidPassword},
-		{name: "missing keystore password file", args: []string{"--swarm-keyfile", writeKeystoreFile(t, newKey(t), testPassword), "--swarm-keyfile-password-file", missing}, want: os.ErrNotExist},
-		{name: "keystore password without keystore", args: []string{"--swarm-keyfile-password-file", writePasswordFile(t, testPassword)}},
-		{name: "not a hex key", args: []string{"--swarm-private-key-file", notHex}, want: crypto.ErrInvalidSecp256k1PrivateKey},
-		{name: "both options", args: []string{"--swarm-keyfile", missing, "--swarm-private-key-file", missing}},
+		{name: "no input"},
+		{name: "unknown format", args: []string{"--input", missing, "--format", "pem"}},
+		{name: "missing input", args: []string{"--input", missing}, want: os.ErrNotExist},
+		{name: "wrong password", args: []string{"--input", writeKeystoreFile(t, newKey(t), "other-password")}, want: keystore.ErrInvalidPassword},
+		{name: "wrong input password", args: []string{"--input", writeKeystoreFile(t, newKey(t), testPassword), "--input-password-file", writePasswordFile(t, "wrong")}, want: keystore.ErrInvalidPassword},
+		{name: "missing input password file", args: []string{"--input", writeKeystoreFile(t, newKey(t), testPassword), "--input-password-file", missing}, want: os.ErrNotExist},
+		{name: "input password with hex", args: []string{"--input", writeHexKeyFile(t, newKey(t)), "--format", "hex", "--input-password-file", writePasswordFile(t, testPassword)}},
+		{name: "not a hex key", args: []string{"--input", notHex, "--format", "hex"}, want: crypto.ErrInvalidSecp256k1PrivateKey},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			dataDir := t.TempDir()
-			err := initNode(t, dataDir, tc.args...)
+			_, err := importKey(t, dataDir, tc.args...)
 			if err == nil {
 				t.Fatal("expected an error")
 			}
@@ -261,76 +278,48 @@ func (r *countingPasswordReader) ReadPassword() (string, error) {
 	return r.password, nil
 }
 
-// TestImportSwarmKeyfilePrompt checks that a new node importing a keystore
-// asks once for its password instead of asking for a new password twice.
-func TestImportSwarmKeyfilePrompt(t *testing.T) {
-	t.Parallel()
-
-	pk := newKey(t)
-	file := writeKeystoreFile(t, pk, testPassword)
-	dataDir := t.TempDir()
-	reader := &countingPasswordReader{password: testPassword}
-
-	_, err := run(t, []string{"init", "--data-dir", dataDir, "--swarm-keyfile", file}, cmd.WithPasswordReader(reader))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reader.calls != 1 {
-		t.Fatalf("password asked %d times, want 1", reader.calls)
-	}
-	if !storedSwarmKey(t, dataDir).Equal(pk) {
-		t.Fatal("imported key is not saved in the data directory")
-	}
-}
-
-// TestImportSwarmKeyfileOwnPassword imports a keystore whose password differs
-// from the node password. The saved key is encrypted with the node password.
-func TestImportSwarmKeyfileOwnPassword(t *testing.T) {
+// TestKeysImportPrompt checks how often the node password is asked: once when
+// it already unlocks a key, twice when it is a new one.
+func TestKeysImportPrompt(t *testing.T) {
 	t.Parallel()
 
 	const keystorePassword = "wallet-password"
+	pk := newKey(t)
 
-	t.Run("configured node password", func(t *testing.T) {
-		t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{name: "keystore", args: []string{"--input", writeKeystoreFile(t, pk, testPassword)}, want: 1},
+		{name: "keystore with own password", args: []string{"--input", writeKeystoreFile(t, pk, keystorePassword), "--input-password-file", writePasswordFile(t, keystorePassword)}, want: 2},
+		{name: "hex", args: []string{"--input", writeHexKeyFile(t, pk), "--format", "hex"}, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		pk := newKey(t)
-		dataDir := t.TempDir()
-		args := []string{"--swarm-keyfile", writeKeystoreFile(t, pk, keystorePassword), "--swarm-keyfile-password-file", writePasswordFile(t, keystorePassword)}
-
-		// the second start finds the key already saved
-		for range 2 {
-			if err := initNode(t, dataDir, args...); err != nil {
+			dataDir := t.TempDir()
+			reader := &countingPasswordReader{password: testPassword}
+			if _, err := run(t, append([]string{"keys", "import", "--data-dir", dataDir}, tc.args...), cmd.WithPasswordReader(reader)); err != nil {
 				t.Fatal(err)
+			}
+			if reader.calls != tc.want {
+				t.Fatalf("password asked %d times, want %d", reader.calls, tc.want)
 			}
 			if !storedSwarmKey(t, dataDir).Equal(pk) {
 				t.Fatal("imported key is not saved in the data directory")
 			}
-		}
-	})
 
-	t.Run("prompted node password", func(t *testing.T) {
-		t.Parallel()
-
-		pk := newKey(t)
-		dataDir := t.TempDir()
-		reader := &countingPasswordReader{password: testPassword}
-
-		_, err := run(t, []string{
-			"init", "--data-dir", dataDir,
-			"--swarm-keyfile", writeKeystoreFile(t, pk, keystorePassword),
-			"--swarm-keyfile-password-file", writePasswordFile(t, keystorePassword),
-		}, cmd.WithPasswordReader(reader))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// the node password is a new one, so it is asked with confirmation
-		if reader.calls != 2 {
-			t.Fatalf("password asked %d times, want 2", reader.calls)
-		}
-		if !storedSwarmKey(t, dataDir).Equal(pk) {
-			t.Fatal("imported key is not saved in the data directory")
-		}
-	})
+			// the first start asks for the password of the imported key
+			reader = &countingPasswordReader{password: testPassword}
+			if _, err := run(t, []string{"init", "--data-dir", dataDir}, cmd.WithPasswordReader(reader)); err != nil {
+				t.Fatal(err)
+			}
+			if reader.calls != 1 {
+				t.Fatalf("password asked %d times on first start, want 1", reader.calls)
+			}
+		})
+	}
 }
 
 func TestKeysExport(t *testing.T) {
@@ -446,23 +435,17 @@ func TestKeysExportImport(t *testing.T) {
 	}
 	pk := storedSwarmKey(t, source)
 
-	for _, tc := range []struct {
-		format string
-		option string
-	}{
-		{format: "keystore", option: "--swarm-keyfile"},
-		{format: "hex", option: "--swarm-private-key-file"},
-	} {
-		t.Run(tc.format, func(t *testing.T) {
+	for _, format := range []string{"keystore", "hex"} {
+		t.Run(format, func(t *testing.T) {
 			t.Parallel()
 
 			file := filepath.Join(t.TempDir(), "exported")
-			if _, err := run(t, []string{"keys", "export", "--data-dir", source, "--format", tc.format, "--password", testPassword, "--output", file}); err != nil {
+			if _, err := run(t, []string{"keys", "export", "--data-dir", source, "--format", format, "--password", testPassword, "--output", file}); err != nil {
 				t.Fatal(err)
 			}
 
 			target := t.TempDir()
-			if err := initNode(t, target, tc.option, file); err != nil {
+			if _, err := importKey(t, target, "--format", format, "--input", file); err != nil {
 				t.Fatal(err)
 			}
 			if !storedSwarmKey(t, target).Equal(pk) {

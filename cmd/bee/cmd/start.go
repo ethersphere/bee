@@ -714,10 +714,6 @@ func (c *command) configureSigner(cmd *cobra.Command, logger log.Logger) (config
 		keystore = filekeystore.New(filepath.Join(c.config.GetString(optionNameDataDir), "keys"))
 	}
 
-	if err := c.checkSwarmKeyOptions(); err != nil {
-		return nil, err
-	}
-
 	var signer crypto.Signer
 	var publicKey *ecdsa.PublicKey
 	var session accesscontrol.Session
@@ -726,16 +722,14 @@ func (c *command) configureSigner(cmd *cobra.Command, logger log.Logger) (config
 		return nil, err
 	}
 	if !ok {
-		// if libp2p key exists we can assume all required keys exist
-		// so prompt for a password to unlock them
+		// if any key exists prompt for a password to unlock it, the swarm key
+		// can be the only one when it was imported before the first start
 		// otherwise prompt for new password with confirmation to create them
-		exists, err := keystore.Exists(libp2pPKFilename)
+		exists, err := anyKeyExists(keystore, libp2pPKFilename, swarmKeyName)
 		if err != nil {
 			return nil, err
 		}
-		if exists || c.swarmKeyFileUsesNodePassword() {
-			// A keystore imported without its own password is decrypted
-			// with this one, so it is an existing password, not a new one.
+		if exists {
 			password, err = terminalPromptPassword(cmd, c.passwordReader, "Password")
 			if err != nil {
 				return nil, err
@@ -748,7 +742,7 @@ func (c *command) configureSigner(cmd *cobra.Command, logger log.Logger) (config
 		}
 	}
 
-	swarmPrivateKey, err := c.swarmKey(keystore, password, logger)
+	swarmPrivateKey, _, err := keystore.Key(swarmKeyName, password, crypto.EDGSecp256_K1)
 	if err != nil {
 		return nil, fmt.Errorf("swarm key: %w", err)
 	}

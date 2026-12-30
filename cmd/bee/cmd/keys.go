@@ -16,7 +16,6 @@ import (
 	"github.com/ethersphere/bee/v2/pkg/crypto"
 	"github.com/ethersphere/bee/v2/pkg/keystore"
 	filekeystore "github.com/ethersphere/bee/v2/pkg/keystore/file"
-	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/spf13/cobra"
 )
 
@@ -25,24 +24,14 @@ const (
 	// Ethereum account.
 	swarmKeyName = "swarm"
 
-	optionNameKeyFormat = "format"
-	optionNameKeyOutput = "output"
+	optionNameKeyFormat            = "format"
+	optionNameKeyInput             = "input"
+	optionNameKeyInputPasswordFile = "input-password-file"
+	optionNameKeyOutput            = "output"
 
 	keyFormatKeystore = "keystore"
 	keyFormatHex      = "hex"
 )
-
-// checkSwarmKeyOptions rejects setting both ways of importing the swarm key,
-// and a keystore password without a keystore.
-func (c *command) checkSwarmKeyOptions() error {
-	if c.config.GetString(optionNameSwarmKeyFile) != "" && c.config.GetString(optionNameSwarmPrivateKeyFile) != "" {
-		return fmt.Errorf("%s and %s cannot be used together", optionNameSwarmKeyFile, optionNameSwarmPrivateKeyFile)
-	}
-	if c.config.GetString(optionNameSwarmKeyFilePasswordFile) != "" && c.config.GetString(optionNameSwarmKeyFile) == "" {
-		return fmt.Errorf("%s requires %s", optionNameSwarmKeyFilePasswordFile, optionNameSwarmKeyFile)
-	}
-	return nil
-}
 
 // configuredPassword returns the password set with the password or
 // password-file option. ok is false when neither is set.
@@ -68,98 +57,15 @@ func readPasswordFile(path string) (string, error) {
 	return string(bytes.Trim(b, "\n")), nil
 }
 
-// swarmKeyFileUsesNodePassword reports whether a keystore is imported that is
-// decrypted with the node password.
-func (c *command) swarmKeyFileUsesNodePassword() bool {
-	return c.config.GetString(optionNameSwarmKeyFile) != "" && c.config.GetString(optionNameSwarmKeyFilePasswordFile) == ""
-}
-
-// swarmKey returns the node's swarm key. Without an import option it is read
-// from the keystore, or created there on first start. With one, the imported
-// key is saved in the keystore on first start, and on later starts it must be
-// the key the keystore holds, so that a node never silently changes its
-// Ethereum account.
-func (c *command) swarmKey(ks keystore.Service, password string, logger log.Logger) (*ecdsa.PrivateKey, error) {
-	imported, source, err := c.importedSwarmKey(password)
-	if err != nil {
-		return nil, err
-	}
-	if imported == nil {
-		pk, _, err := ks.Key(swarmKeyName, password, crypto.EDGSecp256_K1)
-		return pk, err
-	}
-
-	exists, err := ks.Exists(swarmKeyName)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		if err := ks.ImportKey(swarmKeyName, password, imported, crypto.EDGSecp256_K1); err != nil {
-			return nil, fmt.Errorf("save imported key: %w", err)
+// anyKeyExists reports whether at least one of the keys is stored.
+func anyKeyExists(ks keystore.Service, names ...string) (bool, error) {
+	for _, name := range names {
+		exists, err := ks.Exists(name)
+		if err != nil || exists {
+			return exists, err
 		}
-		logger.Info("imported swarm key", "option", source)
-		return imported, nil
 	}
-
-	stored, _, err := ks.Key(swarmKeyName, password, crypto.EDGSecp256_K1)
-	if err != nil {
-		return nil, err
-	}
-	if !stored.Equal(imported) {
-		return nil, fmt.Errorf("the data directory holds a different swarm key: stored address 0x%s, address from %s 0x%s; "+
-			"if this node has never been started (package installation creates a key), move %s to a safe place and start again; "+
-			"otherwise use a new data directory for the imported key",
-			ethereumAddressHex(stored), source, ethereumAddressHex(imported),
-			filepath.Join(c.config.GetString(optionNameDataDir), "keys", swarmKeyName+".key"))
-	}
-	logger.Debug("imported swarm key matches the stored one", "option", source)
-	return stored, nil
-}
-
-// importedSwarmKey reads the key given with swarm-keyfile or
-// swarm-private-key-file, and returns the name of the option used. It returns
-// a nil key when neither option is set. A keystore is decrypted with the
-// password in swarm-keyfile-password-file, or with nodePassword if that option
-// is not set.
-func (c *command) importedSwarmKey(nodePassword string) (pk *ecdsa.PrivateKey, source string, err error) {
-	if path := c.config.GetString(optionNameSwarmKeyFile); path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, "", fmt.Errorf("read %s: %w", optionNameSwarmKeyFile, err)
-		}
-		password := nodePassword
-		if pf := c.config.GetString(optionNameSwarmKeyFilePasswordFile); pf != "" {
-			password, err = readPasswordFile(pf)
-			if err != nil {
-				return nil, "", fmt.Errorf("read %s: %w", optionNameSwarmKeyFilePasswordFile, err)
-			}
-		}
-		pk, err := filekeystore.DecryptKey(data, password, crypto.EDGSecp256_K1)
-		if errors.Is(err, keystore.ErrInvalidPassword) && c.swarmKeyFileUsesNodePassword() {
-			return nil, "", fmt.Errorf("decrypt %s with the node password, set %s if its password differs: %w", optionNameSwarmKeyFile, optionNameSwarmKeyFilePasswordFile, err)
-		}
-		if err != nil {
-			return nil, "", fmt.Errorf("decrypt %s: %w", optionNameSwarmKeyFile, err)
-		}
-		if err := crypto.CheckSecp256k1PrivateKey(pk); err != nil {
-			return nil, "", fmt.Errorf("%s: %w", optionNameSwarmKeyFile, err)
-		}
-		return pk, optionNameSwarmKeyFile, nil
-	}
-
-	if path := c.config.GetString(optionNameSwarmPrivateKeyFile); path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, "", fmt.Errorf("read %s: %w", optionNameSwarmPrivateKeyFile, err)
-		}
-		pk, err := crypto.DecodeSecp256k1PrivateKeyHex(string(data))
-		if err != nil {
-			return nil, "", fmt.Errorf("%s: %w", optionNameSwarmPrivateKeyFile, err)
-		}
-		return pk, optionNameSwarmPrivateKeyFile, nil
-	}
-
-	return nil, "", nil
+	return false, nil
 }
 
 func ethereumAddressHex(pk *ecdsa.PrivateKey) string {
@@ -176,6 +82,7 @@ func (c *command) initKeysCmd() {
 		Short: "Manage the node's keys",
 	}
 	c.initKeysExportCmd(cmd)
+	c.initKeysImportCmd(cmd)
 	c.root.AddCommand(cmd)
 }
 
@@ -187,11 +94,10 @@ func (c *command) initKeysExportCmd(parent *cobra.Command) {
 
 The keystore format is the encrypted JSON keystore file from the data
 directory. Ethereum wallets import it with the node password, and bee
-imports it with the swarm-keyfile option.
+imports it with the keys import command.
 
 The hex format is the unencrypted private key. Anyone who has it controls
-the account and its funds. Bee imports it with the swarm-private-key-file
-option.
+the account and its funds.
 
 The key is written to standard output, or to a new file with the output
 option. The node can keep running.`,
@@ -261,6 +167,158 @@ func (c *command) exportSwarmKey(cmd *cobra.Command) error {
 		return writeNewFile(path, out)
 	}
 	_, err = cmd.OutOrStdout().Write(out)
+	return err
+}
+
+func (c *command) initKeysImportCmd(parent *cobra.Command) {
+	cmd := &cobra.Command{
+		Use:   "import",
+		Short: "Import an Ethereum key as the swarm key, before the first start of the node",
+		Long: `Import an Ethereum key as the swarm key, before the first start of the node.
+
+The keystore format is an encrypted JSON keystore file, as written by the keys
+export command and by Ethereum wallets. It is decrypted with the node password,
+unless the input-password-file option is set.
+
+The hex format is a file with the unencrypted private key.
+
+The key is saved in the data directory, encrypted with the node password. A
+different swarm key that is already there is never replaced. Run the command as
+the user that runs the node, which must be able to read the saved key.`,
+		Args: cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			return c.config.BindPFlags(cmd.Flags())
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return c.importSwarmKey(cmd)
+		},
+	}
+
+	cmd.Flags().String(optionNameDataDir, filepath.Join(c.homeDir, ".bee"), "data directory")
+	cmd.Flags().String(optionNamePassword, "", "password for encrypting keys")
+	cmd.Flags().String(optionNamePasswordFile, "", "path to a file that contains password for encrypting keys")
+	cmd.Flags().String(optionNameKeyFormat, keyFormatKeystore, fmt.Sprintf("format of the input file: %s or %s", keyFormatKeystore, keyFormatHex))
+	cmd.Flags().String(optionNameKeyInput, "", "path of the file with the key to import")
+	cmd.Flags().String(optionNameKeyInputPasswordFile, "", "path to a file that contains password for decrypting the input keystore, if it differs from the node password")
+	parent.AddCommand(cmd)
+}
+
+func (c *command) importSwarmKey(cmd *cobra.Command) error {
+	format := c.config.GetString(optionNameKeyFormat)
+	if format != keyFormatKeystore && format != keyFormatHex {
+		return fmt.Errorf("unknown format %q, want %s or %s", format, keyFormatKeystore, keyFormatHex)
+	}
+	inputPasswordFile := c.config.GetString(optionNameKeyInputPasswordFile)
+	if format == keyFormatHex && inputPasswordFile != "" {
+		return fmt.Errorf("%s cannot be used with the %s format", optionNameKeyInputPasswordFile, keyFormatHex)
+	}
+	input := c.config.GetString(optionNameKeyInput)
+	if input == "" {
+		return fmt.Errorf("no key to import; provide --%s", optionNameKeyInput)
+	}
+	dataDir := c.config.GetString(optionNameDataDir)
+	if dataDir == "" {
+		return errors.New("data directory not provided")
+	}
+
+	data, err := os.ReadFile(input)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", optionNameKeyInput, err)
+	}
+
+	ks := filekeystore.New(filepath.Join(dataDir, "keys"))
+	password, ok, err := c.configuredPassword()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		exists, err := anyKeyExists(ks, libp2pPKFilename, swarmKeyName)
+		if err != nil {
+			return err
+		}
+		// a keystore without its own password is decrypted with the node
+		// password, so it is an existing password, not a new one
+		if exists || (format == keyFormatKeystore && inputPasswordFile == "") {
+			password, err = terminalPromptPassword(cmd, c.passwordReader, "Password")
+		} else {
+			password, err = terminalPromptCreatePassword(cmd, c.passwordReader)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	var pk *ecdsa.PrivateKey
+	if format == keyFormatHex {
+		pk, err = crypto.DecodeSecp256k1PrivateKeyHex(string(data))
+	} else {
+		pk, err = decryptInputKeystore(data, password, inputPasswordFile)
+	}
+	if err != nil {
+		return err
+	}
+
+	return saveSwarmKey(cmd, ks, password, pk, filepath.Join(dataDir, "keys", swarmKeyName+".key"))
+}
+
+// decryptInputKeystore decrypts a keystore with the password in passwordFile,
+// or with nodePassword if passwordFile is empty.
+func decryptInputKeystore(data []byte, nodePassword, passwordFile string) (*ecdsa.PrivateKey, error) {
+	password := nodePassword
+	if passwordFile != "" {
+		var err error
+		password, err = readPasswordFile(passwordFile)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", optionNameKeyInputPasswordFile, err)
+		}
+	}
+	pk, err := filekeystore.DecryptKey(data, password, crypto.EDGSecp256_K1)
+	if errors.Is(err, keystore.ErrInvalidPassword) && passwordFile == "" {
+		return nil, fmt.Errorf("decrypt input keystore with the node password, set --%s if its password differs: %w", optionNameKeyInputPasswordFile, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decrypt input keystore: %w", err)
+	}
+	if err := crypto.CheckSecp256k1PrivateKey(pk); err != nil {
+		return nil, fmt.Errorf("input keystore: %w", err)
+	}
+	return pk, nil
+}
+
+// saveSwarmKey stores pk as the swarm key. A different stored key is an error,
+// so that a node never silently changes its Ethereum account.
+func saveSwarmKey(cmd *cobra.Command, ks *filekeystore.Service, password string, pk *ecdsa.PrivateKey, path string) error {
+	// a node unlocks all its keys with one password
+	exists, err := ks.Exists(libp2pPKFilename)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if _, _, err := ks.Key(libp2pPKFilename, password, crypto.EDGSecp256_R1); err != nil {
+			return fmt.Errorf("unlock the keys in the data directory with the node password: %w", err)
+		}
+	}
+
+	err = ks.ImportKey(swarmKeyName, password, pk, crypto.EDGSecp256_K1)
+	if err == nil {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "imported swarm key, address 0x%s\n", ethereumAddressHex(pk))
+		return err
+	}
+	if !errors.Is(err, filekeystore.ErrKeyExists) {
+		return fmt.Errorf("save swarm key: %w", err)
+	}
+
+	stored, _, err := ks.Key(swarmKeyName, password, crypto.EDGSecp256_K1)
+	if err != nil {
+		return fmt.Errorf("stored swarm key: %w", err)
+	}
+	if !stored.Equal(pk) {
+		return fmt.Errorf("the data directory holds a different swarm key: stored address 0x%s, imported address 0x%s; "+
+			"if this node has never been started (package installation creates a key), move %s to a safe place and import again; "+
+			"otherwise use a new data directory for the imported key",
+			ethereumAddressHex(stored), ethereumAddressHex(pk), path)
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "swarm key is already imported, address 0x%s\n", ethereumAddressHex(pk))
 	return err
 }
 

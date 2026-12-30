@@ -89,12 +89,6 @@
 # BEE_PASSWORD=
 ## path to a file that contains password for decrypting keys (default empty)
 # BEE_PASSWORD_FILE=
-## path to an Ethereum JSON keystore file to use as the swarm key; it is decrypted with the node password, unless swarm-keyfile-password-file is set, and saved in the data directory (default empty)
-# BEE_SWARM_KEYFILE=
-## path to a file that contains password for decrypting swarm-keyfile, if it differs from the node password (default empty)
-# BEE_SWARM_KEYFILE_PASSWORD_FILE=
-## path to a file that contains a hex-encoded private key to use as the swarm key; it is saved, encrypted with the node password, in the data directory (default empty)
-# BEE_SWARM_PRIVATE_KEY_FILE=
 ## percentage below the peers payment threshold when we initiate settlement (default 50)
 # BEE_PAYMENT_EARLY_PERCENT=50
 ## threshold in BZZ where you expect to get paid from your peers (default 13500000)
