@@ -19,7 +19,6 @@ type metrics struct {
 	TotalSendAttempts       prometheus.Counter
 	TotalFailedSendAttempts prometheus.Counter
 	TotalOutgoing           prometheus.Counter
-	TotalOutgoingErrors     prometheus.Counter
 	InvalidStampErrors      prometheus.Counter
 	StampValidationTime     *prometheus.HistogramVec
 	Forwarder               prometheus.Counter
@@ -86,12 +85,6 @@ func newMetrics(firstHopSize func() (neighborhoods, records int)) metrics {
 			Subsystem: subsystem,
 			Name:      "total_outgoing",
 			Help:      "Total no of chunks requested to be synced (calls on exported PushChunkToClosest)",
-		}),
-		TotalOutgoingErrors: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: m.Namespace,
-			Subsystem: subsystem,
-			Name:      "total_outgoing_errors",
-			Help:      "Total no of errors of entire operation to sync a chunk (multiple attempts included)",
 		}),
 		InvalidStampErrors: prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: m.Namespace,
