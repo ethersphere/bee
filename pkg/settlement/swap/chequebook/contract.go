@@ -70,6 +70,29 @@ func (c *chequebookContract) Balance(ctx context.Context) (*big.Int, error) {
 	return abi.ConvertType(results[0], new(big.Int)).(*big.Int), nil
 }
 
+// LiquidBalance returns the token balance that is not covered by hard deposits.
+func (c *chequebookContract) LiquidBalance(ctx context.Context) (*big.Int, error) {
+	callData, err := chequebookABI.Pack("liquidBalance")
+	if err != nil {
+		return nil, err
+	}
+
+	output, err := c.transactionService.Call(ctx, &transaction.TxRequest{
+		To:   &c.address,
+		Data: callData,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	results, err := chequebookABI.Unpack("liquidBalance", output)
+	if err != nil {
+		return nil, err
+	}
+
+	return abi.ConvertType(results[0], new(big.Int)).(*big.Int), nil
+}
+
 func (c *chequebookContract) PaidOut(ctx context.Context, address common.Address) (*big.Int, error) {
 	callData, err := chequebookABI.Pack("paidOut", address)
 	if err != nil {

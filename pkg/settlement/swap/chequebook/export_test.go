@@ -6,6 +6,7 @@ package chequebook
 import "time"
 
 var (
+	ChequebookKey              = chequebookKey
 	LastIssuedChequeKey        = lastIssuedChequeKey
 	LastReceivedChequeKey      = lastReceivedChequeKey
 	CashoutActionKey           = cashoutActionKey
