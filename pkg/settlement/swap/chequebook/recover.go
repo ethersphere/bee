@@ -9,15 +9,25 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethersphere/bee/v2/pkg/sctx"
 	"github.com/ethersphere/bee/v2/pkg/storage"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
 )
 
-// ErrNotIssuer is the error when a chequebook is not owned by the given account.
-var ErrNotIssuer = errors.New("chequebook is not owned by this account")
+// receiptWaitTimeout bounds the wait for a mined withdrawal.
+const receiptWaitTimeout = 120 * time.Second
+
+var (
+	// ErrNotIssuer is the error when a chequebook is not owned by the given account.
+	ErrNotIssuer = errors.New("chequebook is not owned by this account")
+	// ErrPendingTransaction is the error when a transaction sent earlier to a
+	// chequebook is not mined yet.
+	ErrPendingTransaction = errors.New("chequebook has a pending transaction")
+)
 
 // Owned is a chequebook that belongs to a known account.
 type Owned struct {
@@ -65,39 +75,59 @@ func LookupOwned(ctx context.Context, factory Factory, transactionService transa
 	return &Owned{Address: address, Balance: balance}, nil
 }
 
-// WithdrawOwned sends the transaction that moves up to limit from the chequebook
-// to its owner, which must be the account of the transaction service. It returns
-// the withdrawn amount, which is lower than limit when the balance has dropped.
-// No transaction is sent when the amount is zero.
-func WithdrawOwned(ctx context.Context, transactionService transaction.Service, address common.Address, limit *big.Int) (txHash common.Hash, amount *big.Int, err error) {
+// CheckPending returns ErrPendingTransaction if the transaction service has a
+// pending transaction to the chequebook. The balance of the chequebook does not
+// include it, so another withdrawal would revert after it is mined.
+func CheckPending(transactionService transaction.Service, address common.Address) error {
+	txHashes, err := transactionService.PendingTransactions()
+	if err != nil {
+		return fmt.Errorf("read pending transactions: %w", err)
+	}
+	for _, txHash := range txHashes {
+		tx, err := transactionService.StoredTransaction(txHash)
+		if err != nil {
+			return fmt.Errorf("read pending transaction %s: %w", txHash, err)
+		}
+		if tx.To != nil && *tx.To == address {
+			return fmt.Errorf("chequebook %s, transaction %s: %w", address, txHash, ErrPendingTransaction)
+		}
+	}
+	return nil
+}
+
+// WithdrawOwned moves up to limit from the chequebook to its owner, which must
+// be the account of the transaction service, and waits until the transaction is
+// mined. It returns the withdrawn amount, which is lower than limit when the
+// balance has dropped. No transaction is sent when the amount is zero.
+func WithdrawOwned(ctx context.Context, transactionService transaction.Service, address common.Address, limit *big.Int) (receipt *types.Receipt, amount *big.Int, err error) {
 	// a cheque could have been cashed since the balance was shown to the user,
 	// and withdrawing more than the balance reverts
 	amount, err = newChequebookContract(address, transactionService).LiquidBalance(ctx)
 	if err != nil {
-		return common.Hash{}, nil, fmt.Errorf("read balance: %w", err)
+		return nil, nil, fmt.Errorf("read balance: %w", err)
 	}
 	if amount.Cmp(limit) > 0 {
 		amount = limit
 	}
 	if amount.Sign() == 0 {
-		return common.Hash{}, amount, nil
+		return nil, amount, nil
 	}
 
 	callData, err := chequebookABI.Pack("withdraw", amount)
 	if err != nil {
-		return common.Hash{}, nil, err
+		return nil, nil, err
 	}
 
-	txHash, err = transactionService.Send(ctx, &transaction.TxRequest{
+	receipt, err = transactionService.SendAndWait(ctx, &transaction.TxRequest{
 		To:          &address,
 		Data:        callData,
 		GasPrice:    sctx.GetGasPrice(ctx),
 		FeePriority: sctx.GetFeePriority(ctx),
 		Value:       big.NewInt(0),
 		Description: fmt.Sprintf("recovery of %d PLUR from chequebook %s", amount, address),
-	}, transaction.DefaultTipBoostPercent)
+	}, transaction.DefaultTipBoostPercent, receiptWaitTimeout)
 	if err != nil {
-		return common.Hash{}, nil, err
+		return nil, nil, err
 	}
-	return txHash, amount, nil
+	return receipt, amount, nil
 }

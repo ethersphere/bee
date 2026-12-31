@@ -47,7 +47,6 @@ var (
 	_ = WithCfgFile
 	_ = WithInput
 	_ = WithErrorOutput
-	_ = WithPasswordReader
 )
 
 func WithCfgFile(f string) func(c *Command) {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
 	storemock "github.com/ethersphere/bee/v2/pkg/statestore/mock"
 	"github.com/ethersphere/bee/v2/pkg/transaction"
@@ -93,12 +94,15 @@ func TestWithdrawOwned(t *testing.T) {
 			got, amount, err := chequebook.WithdrawOwned(context.Background(), transactionmock.New(
 				transactionmock.WithABICall(&chequebookABI, address, common.BigToHash(big.NewInt(tc.balance)).Bytes(), "liquidBalance"),
 				transactionmock.WithABISend(&chequebookABI, txHash, address, big.NewInt(0), "withdraw", big.NewInt(tc.want)),
+				transactionmock.WithWaitForReceiptFunc(func(_ context.Context, hash common.Hash) (*types.Receipt, error) {
+					return &types.Receipt{TxHash: hash, Status: types.ReceiptStatusSuccessful}, nil
+				}),
 			), address, limit)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != txHash {
-				t.Fatalf("got transaction %s, want %s", got, txHash)
+			if got.TxHash != txHash {
+				t.Fatalf("got transaction %s, want %s", got.TxHash, txHash)
 			}
 			if amount.Int64() != tc.want {
 				t.Fatalf("got amount %d, want %d", amount, tc.want)
@@ -116,10 +120,72 @@ func TestWithdrawOwned(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got != (common.Hash{}) || amount.Sign() != 0 {
-			t.Fatalf("got transaction %s and amount %d, want none", got, amount)
+		if got != nil || amount.Sign() != 0 {
+			t.Fatalf("got receipt %v and amount %d, want none", got, amount)
 		}
 	})
+
+	t.Run("not mined in time", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := chequebook.WithdrawOwned(context.Background(), transactionmock.New(
+			transactionmock.WithABICall(&chequebookABI, address, common.BigToHash(limit).Bytes(), "liquidBalance"),
+			transactionmock.WithABISend(&chequebookABI, txHash, address, big.NewInt(0), "withdraw", limit),
+			transactionmock.WithWaitForReceiptFunc(func(ctx context.Context, _ common.Hash) (*types.Receipt, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					return nil, errors.New("wait has no time limit")
+				}
+				return nil, context.DeadlineExceeded
+			}),
+		), address, limit)
+		var timeoutErr *transaction.ReceiptTimeoutError
+		if !errors.As(err, &timeoutErr) || timeoutErr.Hash != txHash {
+			t.Fatalf("got error %v, want a receipt timeout of %s", err, txHash)
+		}
+	})
+}
+
+func TestCheckPending(t *testing.T) {
+	t.Parallel()
+
+	var (
+		address = common.HexToAddress("0xc1")
+		other   = common.HexToAddress("0xc2")
+		stored  = map[common.Hash]*transaction.StoredTransaction{
+			common.HexToHash("0xd1"): {To: &address},
+			common.HexToHash("0xd2"): {To: &other},
+			common.HexToHash("0xd3"): {}, // contract creation
+		}
+	)
+
+	for _, tc := range []struct {
+		name    string
+		pending []common.Hash
+		wantErr error
+	}{
+		{name: "none"},
+		{name: "other recipients", pending: []common.Hash{common.HexToHash("0xd2"), common.HexToHash("0xd3")}},
+		{name: "same chequebook", pending: []common.Hash{common.HexToHash("0xd2"), common.HexToHash("0xd1")}, wantErr: chequebook.ErrPendingTransaction},
+		{name: "unknown", pending: []common.Hash{common.HexToHash("0xd4")}, wantErr: transaction.ErrUnknownTransaction},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := chequebook.CheckPending(transactionmock.New(
+				transactionmock.WithPendingTransactionsFunc(func() ([]common.Hash, error) { return tc.pending, nil }),
+				transactionmock.WithStoredTransactionFunc(func(txHash common.Hash) (*transaction.StoredTransaction, error) {
+					tx, ok := stored[txHash]
+					if !ok {
+						return nil, transaction.ErrUnknownTransaction
+					}
+					return tx, nil
+				}),
+			), address)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got error %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestStoredAddress(t *testing.T) {

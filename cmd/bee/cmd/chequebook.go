@@ -6,18 +6,21 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	chaincfg "github.com/ethersphere/bee/v2/pkg/config"
+	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/keystore"
 	filekeystore "github.com/ethersphere/bee/v2/pkg/keystore/file"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
@@ -101,11 +104,12 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		return fmt.Errorf("no blockchain RPC endpoint; provide --%s", optionNameBlockchainRpcEndpoint)
 	}
 
-	// configureSigner creates a missing key, which would look for
-	// chequebooks of a new and empty account
+	// reading a missing key creates it, which would look for chequebooks of a
+	// new and empty account
 	dataDir := c.config.GetString(optionNameDataDir)
 	keysDir := filepath.Join(dataDir, "keys")
-	exists, err := filekeystore.New(keysDir).Exists("swarm")
+	keys := filekeystore.New(keysDir)
+	exists, err := keys.Exists("swarm")
 	if err != nil {
 		return fmt.Errorf("check swarm key: %w", err)
 	}
@@ -113,7 +117,7 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		return fmt.Errorf("no swarm key in %q; provide --%s", keysDir, optionNameDataDir)
 	}
 
-	signerConfig, err := c.configureSigner(cmd, c.logger)
+	signer, err := c.swarmKeySigner(cmd, keys)
 	if err != nil {
 		return err
 	}
@@ -129,7 +133,7 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		c.logger,
 		stateStore,
 		-1, // any chain, the factory has to be known
-		signerConfig.signer,
+		signer,
 		blocktime*time.Second,
 		true,
 		c.config.GetUint64(optionNameMinimumGasTipCap),
@@ -182,10 +186,40 @@ func (c *command) runChequebookRecover(cmd *cobra.Command, _ []string) (err erro
 		if err != nil {
 			return err
 		}
+		if err := chequebook.CheckPending(transactionService, address); err != nil {
+			return fmt.Errorf("%w; try again after it is mined", err)
+		}
 		owned = append(owned, cb)
 	}
 
 	return r.run(ctx, owned, yes)
+}
+
+// swarmKeySigner returns the signer of the existing swarm key. Unlike
+// configureSigner it does not need or create the other keys of the node.
+func (c *command) swarmKeySigner(cmd *cobra.Command, keys keystore.Service) (crypto.Signer, error) {
+	password := c.config.GetString(optionNamePassword)
+	if password == "" {
+		if passwordFile := c.config.GetString(optionNamePasswordFile); passwordFile != "" {
+			b, err := os.ReadFile(passwordFile)
+			if err != nil {
+				return nil, err
+			}
+			password = string(bytes.Trim(b, "\n"))
+		} else {
+			var err error
+			password, err = terminalPromptPassword(cmd, c.passwordReader, "Password")
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	key, _, err := keys.Key("swarm", password, crypto.EDGSecp256_K1)
+	if err != nil {
+		return nil, fmt.Errorf("swarm key: %w", err)
+	}
+	return crypto.NewDefaultSigner(key), nil
 }
 
 // chequebookRecovery withdraws funds from chequebooks to their owner.
@@ -235,7 +269,8 @@ func (r *chequebookRecovery) run(ctx context.Context, owned []*chequebook.Owned,
 	}
 
 	for _, cb := range funded {
-		txHash, amount, err := chequebook.WithdrawOwned(ctx, r.transactionService, cb.Address, cb.Balance)
+		r.printf("Withdrawing from %s\n", cb.Address)
+		receipt, amount, err := chequebook.WithdrawOwned(ctx, r.transactionService, cb.Address, cb.Balance)
 		if err != nil {
 			return fmt.Errorf("withdraw from chequebook %s: %w", cb.Address, err)
 		}
@@ -243,16 +278,7 @@ func (r *chequebookRecovery) run(ctx context.Context, owned []*chequebook.Owned,
 			r.printf("Skipped %s, its balance is now 0\n", cb.Address)
 			continue
 		}
-		r.printf("Withdrawing from %s, transaction %s\n", cb.Address, txHash)
-
-		receipt, err := r.transactionService.WaitForReceipt(ctx, txHash)
-		if err != nil {
-			return fmt.Errorf("wait for transaction %s: %w", txHash, err)
-		}
-		if receipt.Status != types.ReceiptStatusSuccessful {
-			return fmt.Errorf("withdraw from chequebook %s, transaction %s: %w", cb.Address, txHash, transaction.ErrTransactionReverted)
-		}
-		r.printf("Withdrew %s from %s\n", r.amount(amount), cb.Address)
+		r.printf("Withdrew %s from %s, transaction %s\n", r.amount(amount), cb.Address, receipt.TxHash)
 	}
 	return nil
 }

@@ -17,6 +17,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethersphere/bee/v2/cmd/bee/cmd"
+	"github.com/ethersphere/bee/v2/pkg/crypto"
+	"github.com/ethersphere/bee/v2/pkg/keystore"
+	filekeystore "github.com/ethersphere/bee/v2/pkg/keystore/file"
 	"github.com/ethersphere/bee/v2/pkg/log"
 	"github.com/ethersphere/bee/v2/pkg/node"
 	"github.com/ethersphere/bee/v2/pkg/settlement/swap/chequebook"
@@ -60,6 +63,77 @@ func TestChequebookRecoverOptions(t *testing.T) {
 			}
 			if len(entries) != 0 {
 				t.Fatalf("data directory was changed: %v", entries)
+			}
+		})
+	}
+}
+
+// passwordReaderMock returns the passwords in order and then an error.
+type passwordReaderMock struct{ passwords []string }
+
+func (r *passwordReaderMock) ReadPassword() (string, error) {
+	if len(r.passwords) == 0 {
+		return "", errors.New("unexpected password prompt")
+	}
+	password := r.passwords[0]
+	r.passwords = r.passwords[1:]
+	return password, nil
+}
+
+func TestChequebookRecoverSwarmKeyOnly(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		prompted     string
+		passwordFile bool
+		wantInvalid  bool
+	}{
+		{name: "prompt", prompted: "existing"},
+		{name: "wrong password", prompted: "new", wantInvalid: true},
+		{name: "password file", passwordFile: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dataDir := t.TempDir()
+			keysDir := filepath.Join(dataDir, "keys")
+			if _, _, err := filekeystore.New(keysDir).Key("swarm", "existing", crypto.EDGSecp256_K1); err != nil {
+				t.Fatal(err)
+			}
+
+			args := []string{
+				"chequebook", "recover", "--data-dir", dataDir,
+				"--address", "0x0000000000000000000000000000000000000001",
+				"--blockchain-rpc-endpoint", "http://127.0.0.1:1", // not reachable
+			}
+			reader := new(passwordReaderMock)
+			if tc.prompted != "" {
+				reader.passwords = []string{tc.prompted}
+			}
+			if tc.passwordFile {
+				passwordFile := filepath.Join(t.TempDir(), "password")
+				if err := os.WriteFile(passwordFile, []byte("existing\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--password-file", passwordFile)
+			}
+
+			err := newCommand(t, cmd.WithArgs(args...), cmd.WithOutput(new(bytes.Buffer)), cmd.WithPasswordReader(reader)).Execute()
+			if tc.wantInvalid {
+				if !errors.Is(err, keystore.ErrInvalidPassword) {
+					t.Fatalf("got error %v, want %v", err, keystore.ErrInvalidPassword)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "init chain") {
+				t.Fatalf("got error %v, want it from the unreachable endpoint", err)
+			}
+
+			entries, err := os.ReadDir(keysDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("other keys were created: %v", entries)
 			}
 		})
 	}
