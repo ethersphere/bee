@@ -323,33 +323,18 @@ func (ps *PushSync) handler(ctx context.Context, p p2p.Peer, stream p2p.Stream) 
 		}
 	}
 
-	// A node that forwards the chunk holds its key until the handler and every
-	// forward it started are done; a copy that arrives meanwhile is rejected,
-	// which breaks forwarding loops. A node with no peer closer to the chunk
-	// will store it and never forward, so it cannot be in a loop and takes no
-	// key: a copy arriving by another route is stored as usual. ClosestPeer
-	// without filters or skipped peers is the widest search pushToClosest can
-	// make, so ErrWantSelf here means pushToClosest finds no peer either.
-	//
 	// The key is the identity address and the raw stamp, which are forwarded
 	// unchanged, so a looping copy matches, while different SOC payloads or
-	// the same chunk under another stamp do not.
-	var inflightKey string
-	if _, errClosest := ps.topologyDriver.ClosestPeer(chunkAddress, ps.fullNode, topology.Select{}); !errors.Is(errClosest, topology.ErrWantSelf) {
-		idAddress := chunkAddress
-		if sch != nil {
-			if idAddress, err = storage.IdentityAddress(chunk); err != nil {
-				return fmt.Errorf("pushsync identity address: %w", err)
-			}
+	// the same chunk under another stamp do not. pushToClosest takes the key
+	// only when it forwards; a node that ends up storing the chunk never
+	// takes it, so a copy arriving by another route is stored as usual.
+	idAddress := chunkAddress
+	if sch != nil {
+		if idAddress, err = storage.IdentityAddress(chunk); err != nil {
+			return fmt.Errorf("pushsync identity address: %w", err)
 		}
-		inflightKey = idAddress.ByteString() + string(ch.Stamp)
-
-		if ps.inflightChunks.add(inflightKey) {
-			ps.metrics.InflightRejected.Inc()
-			return ErrChunkInflight
-		}
-		defer ps.inflightChunks.del(inflightKey)
 	}
+	inflightKey := idAddress.ByteString() + string(ch.Stamp)
 
 	switch receipt, err := ps.pushToClosest(ctx, chunk, false, inflightKey); {
 	case errors.Is(err, topology.ErrWantSelf):
@@ -410,8 +395,10 @@ func (ps *PushSync) PushChunkToClosest(ctx context.Context, ch swarm.Chunk) (*Re
 }
 
 // pushToClosest attempts to push the chunk into the network. A non-empty
-// inflightKey must already be held by the caller; every forward spawned here
-// holds it too, so the key outlives the caller while forwards are running.
+// inflightKey is taken right before the first forward, from the same peer
+// selection that forward uses, and ErrChunkInflight is returned if another
+// copy already holds it. It is held until pushToClosest returns and by every
+// forward spawned here, so it outlives the call while forwards are running.
 func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bool, inflightKey string) (*pb.Receipt, error) {
 	if !ps.stabilizer.IsStabilized() {
 		return nil, ErrWarmup
@@ -430,7 +417,14 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 		shallowReceiptResult *pb.Receipt
 		shallowReceiptPO     uint8
 		op                   *originPush // first hops of an origin
+		holdsKey             bool        // inflightKey taken by this call
 	)
+
+	defer func() {
+		if holdsKey {
+			ps.inflightChunks.del(inflightKey)
+		}
+	}()
 
 	if origin {
 		op = ps.newOriginPush(ch.Address())
@@ -567,6 +561,18 @@ func (ps *PushSync) pushToClosest(ctx context.Context, ch swarm.Chunk, origin bo
 					retry()
 					sentErrorsLeft++
 				}
+			}
+
+			// Take the key before the first forward. No forward has been
+			// spawned yet (inflight == 0), so returning here leaks nothing,
+			// and it comes before prepareCredit, so a rejected copy reserves
+			// no credit.
+			if inflightKey != "" && !holdsKey {
+				if ps.inflightChunks.add(inflightKey) {
+					ps.metrics.InflightRejected.Inc()
+					return nil, ErrChunkInflight
+				}
+				holdsKey = true
 			}
 
 			action, err := ps.prepareCredit(ctx, peer, ch, origin)
